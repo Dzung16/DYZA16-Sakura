@@ -1,4 +1,4 @@
-version: 'Sakura-2.0.{build}'
+version: 'Sakura-2.1.{build}'
 image: Visual Studio 2022
 platform: x64
 branches:
@@ -15,6 +15,16 @@ build_script:
       if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Source ZIP checksum mismatch' }
       Expand-Archive -LiteralPath $zip -DestinationPath source -Force
       Set-Location source
+      # V2.1: fix Sollumz 2.9.1 context manager and shader vertex-color name.
+      $exporter = Join-Path (Get-Location).Path 'tools/export_native.py'
+      $src = [IO.File]::ReadAllText($exporter)
+      $oldCtx = "with export_context_scope(ExportContext('dyza16sakura',settings)) as ctx:"
+      $newCtx = "ctx=ExportContext('dyza16sakura',settings)`nwith export_context_scope(ctx):"
+      $oldColor = "name='Colour0'"
+      if (!$src.Contains($oldCtx) -or ([regex]::Matches($src,[regex]::Escape($oldColor))).Count -ne 2) { throw 'Unexpected exporter source; refusing blind patch' }
+      $src = $src.Replace($oldCtx,$newCtx).Replace($oldColor,"name='Color 1'")
+      [IO.File]::WriteAllText($exporter,$src,(New-Object System.Text.UTF8Encoding($false)))
+      Write-Host 'V2.1 native exporter fixes applied (YTYP context and high/low vertex colors).'
       New-Item -ItemType Directory -Force build | Out-Null
       $work = Join-Path $env:TEMP 'dyzasakura-tools'
       New-Item -ItemType Directory -Force $work | Out-Null
