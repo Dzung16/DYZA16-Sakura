@@ -1,4 +1,4 @@
-version: 'Sakura-2.1.{build}'
+version: 'Sakura-2.2.{build}'
 image: Visual Studio 2022
 platform: x64
 branches:
@@ -45,15 +45,38 @@ build_script:
       $env:CI = 'true'
       $stdout = Join-Path (Resolve-Path build).Path 'blender-stdout.log'
       $stderr = Join-Path (Resolve-Path build).Path 'blender-stderr.log'
+      # Keep the Windows process handle alive before waiting (PowerShell 5.1 ExitCode can be null).
       $proc = Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','tools/export_native.py') -WorkingDirectory (Get-Location).Path -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+      $processHandle = $proc.Handle
       $clock = [Diagnostics.Stopwatch]::StartNew()
+      $timedOut = $false
       while (!$proc.WaitForExit(15000)) {
         Write-Host ("Blender running: {0:N0}s" -f $clock.Elapsed.TotalSeconds)
-        if ($clock.Elapsed.TotalMinutes -gt 30) { $proc.Kill(); $proc.WaitForExit(); break }
+        if ($clock.Elapsed.TotalMinutes -gt 30) { $timedOut = $true; $proc.Kill(); $proc.WaitForExit(); break }
       }
       $proc.WaitForExit()
+      $exitCode = $proc.ExitCode
       Get-Content $stdout; Get-Content $stderr
-      if ($proc.ExitCode -ne 0) { throw 'Native export failed' }
+      Write-Host "Blender exit code: $exitCode (null: $($null -eq $exitCode))"
+      if ($timedOut) { throw 'Native export timed out' }
+      if ($null -ne $exitCode -and $exitCode -ne 0) { throw "Native export failed: exit code $exitCode" }
+      $reportPath = 'build/native/native_report.json'
+      if (!(Test-Path -LiteralPath $reportPath)) { throw 'Native exporter did not complete: missing native_report.json' }
+      if (!(Select-String -LiteralPath $stdout -SimpleMatch 'Native GEN8 resources exported; game not tested' -Quiet)) { throw 'Native exporter completion marker missing' }
+      $nativeReport = Get-Content $reportPath -Raw | ConvertFrom-Json
+      foreach ($name in @('dyzasakura','dyzasakura_lod','dyzasakurasmall','dyzapetal','dyzasakuraground')) {
+        if (!$nativeReport.PSObject.Properties[$name] -or $nativeReport.$name.triangles -le 0) { throw "Missing mesh report: $name" }
+      }
+      foreach ($name in @('dyzasakura.ydr','dyzasakura_lod.ydr','dyzasakurasmall.ydr','dyzapetal.ydr','dyzasakuraground.ydr','dyza16sakura.ytyp')) {
+        $asset = Join-Path 'build/native' $name
+        if (!(Test-Path -LiteralPath $asset)) { throw "Missing native resource: $name" }
+        $bytes = [IO.File]::ReadAllBytes((Resolve-Path $asset).Path)
+        if ($bytes.Length -le 16 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'RSC7') { throw "Invalid GEN8 resource: $name" }
+        Write-Host "Verified native resource: $name ($($bytes.Length) bytes)"
+      }
+      Copy-Item $reportPath build/native_report.json -Force
+      if ($null -eq $exitCode) { Write-Warning 'Process exit code unavailable; validated exporter completion marker, mesh report, and all six resource headers.' }
+      Write-Host 'Native export verified; proceeding to DLC packing.'
       $packer = Join-Path $work 'Pack2SP'
       Run-Git @('clone','https://github.com/enart2000/Pack2SP.git',$packer)
       Run-Git @('-C',$packer,'checkout','89de76d39eaf2da983b41f27ae3978c5364f2a32')
