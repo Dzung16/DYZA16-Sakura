@@ -1,0 +1,76 @@
+version: 'Sakura-2.0.{build}'
+image: Visual Studio 2022
+platform: x64
+branches:
+  only:
+    - main
+test: off
+build_script:
+  - ps: |
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      $zip = Join-Path (Get-Location).Path 'DYZA16-Sakura-SP-V2-BuildSource.zip'
+      if (!(Test-Path -LiteralPath $zip)) { throw 'Upload DYZA16-Sakura-SP-V2-BuildSource.zip to repository root first.' }
+      $expected = '1590659bba89d1c4e4296a2d451c384eabfc873b2019270b8a4939c0d20aed9a'
+      if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Source ZIP checksum mismatch' }
+      Expand-Archive -LiteralPath $zip -DestinationPath source -Force
+      Set-Location source
+      New-Item -ItemType Directory -Force build | Out-Null
+      $work = Join-Path $env:TEMP 'dyzasakura-tools'
+      New-Item -ItemType Directory -Force $work | Out-Null
+      $blzip = Join-Path $work 'blender.zip'
+      Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
+      Expand-Archive $blzip -DestinationPath $work -Force
+      $bl = (Get-ChildItem $work -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+      if (!$bl) { throw 'Blender not found' }
+      $addons = Join-Path $work 'addons'
+      New-Item -ItemType Directory -Force $addons | Out-Null
+      function Run-Git([string[]]$arguments) {
+        $p=Start-Process -FilePath (Get-Command git.exe).Source -ArgumentList ($arguments | ForEach-Object { '"' + $_ + '"' }) -Wait -PassThru -NoNewWindow
+        if ($p.ExitCode -ne 0) { throw "Git failed: $($arguments -join ' ')" }
+      }
+      Run-Git @('clone','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $addons 'Sollumz'))
+      $env:SAKURA_ADDONS = $addons
+      $env:BLENDER_USER_SCRIPTS = $work
+      $env:CI = 'true'
+      $stdout = Join-Path (Resolve-Path build).Path 'blender-stdout.log'
+      $stderr = Join-Path (Resolve-Path build).Path 'blender-stderr.log'
+      $proc = Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','tools/export_native.py') -WorkingDirectory (Get-Location).Path -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      while (!$proc.WaitForExit(15000)) {
+        Write-Host ("Blender running: {0:N0}s" -f $clock.Elapsed.TotalSeconds)
+        if ($clock.Elapsed.TotalMinutes -gt 30) { $proc.Kill(); $proc.WaitForExit(); break }
+      }
+      $proc.WaitForExit()
+      Get-Content $stdout; Get-Content $stderr
+      if ($proc.ExitCode -ne 0) { throw 'Native export failed' }
+      $packer = Join-Path $work 'Pack2SP'
+      Run-Git @('clone','https://github.com/enart2000/Pack2SP.git',$packer)
+      Run-Git @('-C',$packer,'checkout','89de76d39eaf2da983b41f27ae3978c5364f2a32')
+      $py = (Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+      if (!$py) { throw 'Bundled Python not found' }
+      & $py tools/pack_story.py $packer
+      if ($LASTEXITCODE -ne 0) { throw 'RPF packing failed' }
+      if (!(Test-Path build/dyza16sakura/dlc.rpf)) { throw 'Missing DLC' }
+      if (!(Test-Path build/pack_report.json)) { throw 'Missing pack report' }
+      $report = Get-Content build/pack_report.json -Raw | ConvertFrom-Json
+      if ($report.status -ne 'archive_structure_verified') { throw 'RPF verification failed' }
+      if ((Get-FileHash build/dyza16sakura/dlc.rpf -Algorithm SHA256).Hash -ne $report.sha256) { throw 'DLC hash mismatch' }
+      Compress-Archive -Path build/dyza16sakura,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-DLC.zip -Force
+      Push-AppveyorArtifact build/DYZA16-Sakura-DLC.zip
+      & dotnet build Dyza16Sakura.csproj -c Release
+      if ($LASTEXITCODE -ne 0) { throw 'DLL compilation failed' }
+      New-Item -ItemType Directory -Force build/scripts | Out-Null
+      Copy-Item bin/Release/net48/Dyza16Sakura.dll build/scripts/
+      Copy-Item scripts/Dyza16Sakura.ini build/scripts/
+      Compress-Archive -Path build/dyza16sakura,build/scripts,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-SP-V2.zip -Force
+      Set-Location ..
+artifacts:
+  - path: source/build/DYZA16-Sakura-SP-V2.zip
+    name: Sakura-SP
+  - path: source/build/*report.json
+    name: Sakura-diagnostics
+on_failure:
+  - ps: |
+      $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'source/build'
+      if (Test-Path $p) { Get-ChildItem $p -File | Where-Object {$_.Extension -in @('.log','.json','.txt')} | ForEach-Object {Push-AppveyorArtifact $_.FullName} }
