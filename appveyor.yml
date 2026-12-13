@@ -1,32 +1,81 @@
-version: 'Honda-V2.0.{build}'
+version: 'Honda-V3.0.{build}'
 image: Visual Studio 2022
 branches:
   only:
-    - honda-v2-dll
+    - honda-v3-premium
 test: off
 build_script:
   - ps: |
-      $ErrorActionPreference = 'Stop'
-      $root = (Get-Location).Path
-      $proj = Join-Path $root 'honda-v2/DYZA16HondaDisplay.csproj'
-      $out = Join-Path $root 'honda-v2/output'
-      $dist = Join-Path $root 'honda-v2/dist'
-      & dotnet build $proj -c Release -o $out --nologo
-      if ($LASTEXITCODE -ne 0) { throw 'Honda V2 DLL compilation failed' }
-      $dll = Join-Path $out 'DYZA16-Honda-Display.dll'
-      if (!(Test-Path -LiteralPath $dll)) { throw 'Missing compiled DLL' }
-      $assembly = [Reflection.AssemblyName]::GetAssemblyName($dll)
-      if ($assembly.Name -ne 'DYZA16-Honda-Display') { throw 'Unexpected assembly name' }
+      $ErrorActionPreference='Stop'
+      $ProgressPreference='SilentlyContinue'
+      $root=(Get-Location).Path
+      $src=Join-Path $root 'honda-v3'
+      $build=Join-Path $src 'build'
+      New-Item -ItemType Directory -Force $build | Out-Null
+      & dotnet build (Join-Path $src 'DYZA16HondaV3.csproj') -c Release -o (Join-Path $build 'managed') --nologo
+      if ($LASTEXITCODE -ne 0) {throw 'Honda V3 DLL compilation failed'}
+      $dll=Join-Path $build 'managed/DYZA16-Honda-V3.dll'
+      if (!(Test-Path $dll)) {throw 'Missing DLL'}
+      if ([Reflection.AssemblyName]::GetAssemblyName($dll).Name -ne 'DYZA16-Honda-V3') {throw 'Wrong DLL'}
+      $dist=Join-Path $build 'script-dist'
       New-Item -ItemType Directory -Force (Join-Path $dist 'scripts') | Out-Null
-      Copy-Item -LiteralPath $dll -Destination (Join-Path $dist 'scripts')
-      Copy-Item -LiteralPath 'honda-v2/README.txt' -Destination $dist
-      $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
-      Set-Content -Path (Join-Path $dist 'SHA256.txt') -Value "$hash  scripts/DYZA16-Honda-Display.dll"
-      Compress-Archive -Path (Join-Path $dist '*') -DestinationPath 'honda-v2/DYZA16-Honda-V2-Display-DLL.zip' -Force
-      Write-Host "Verified managed DLL: $($assembly.FullName)"
-      Write-Host "SHA256: $hash"
+      Copy-Item $dll (Join-Path $dist 'scripts')
+      Copy-Item (Join-Path $src 'README.txt') $dist
+      Copy-Item (Join-Path $src 'layout.json') $dist
+      Compress-Archive -Path (Join-Path $dist '*') -DestinationPath (Join-Path $build 'DYZA16-Honda-V3-Display-DLL.zip') -Force
+      Push-AppveyorArtifact (Join-Path $build 'DYZA16-Honda-V3-Display-DLL.zip')
+      $work=Join-Path $env:TEMP 'dyzahonda3-tools'
+      New-Item -ItemType Directory -Force $work | Out-Null
+      $blzip=Join-Path $work 'blender.zip'
+      Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
+      Expand-Archive $blzip -DestinationPath $work -Force
+      $bl=(Get-ChildItem $work -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+      if (!$bl) {throw 'Blender not found'}
+      $addons=Join-Path $work 'addons'
+      New-Item -ItemType Directory -Force $addons | Out-Null
+      & git clone --depth 1 --branch v2.9.1 https://github.com/Sollumz/Sollumz.git (Join-Path $addons 'Sollumz')
+      if ($LASTEXITCODE -ne 0) {throw 'Sollumz download failed'}
+      $env:HONDA_ADDONS=$addons
+      $env:BLENDER_USER_SCRIPTS=$work
+      $env:CI='true'
+      $stdout=Join-Path $build 'blender-stdout.log'
+      $stderr=Join-Path $build 'blender-stderr.log'
+      $proc=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','export_native.py') -WorkingDirectory $src -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+      $handle=$proc.Handle
+      $clock=[Diagnostics.Stopwatch]::StartNew()
+      while (!$proc.WaitForExit(15000)) {Write-Host ("Blender running: {0:N0}s" -f $clock.Elapsed.TotalSeconds); if ($clock.Elapsed.TotalMinutes -gt 30) {$proc.Kill();$proc.WaitForExit();throw 'Blender timed out'}}
+      $proc.WaitForExit()
+      Get-Content $stdout;Get-Content $stderr
+      if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {throw 'Blender failed'}
+      if (!(Select-String -LiteralPath $stdout -SimpleMatch 'HONDA V3 NATIVE EXPORT VERIFIED' -Quiet)) {throw 'Export verification missing'}
+      $report=Get-Content (Join-Path $build 'native_report.json') -Raw | ConvertFrom-Json
+      if (!$report.native_roundtrip -or $report.models.PSObject.Properties.Count -eq 0) {throw 'Invalid native report'}
+      $packer=Join-Path $work 'Pack2SP'
+      & git clone https://github.com/enart2000/Pack2SP.git $packer
+      if ($LASTEXITCODE -ne 0) {throw 'Pack2SP download failed'}
+      & git -C $packer checkout 89de76d39eaf2da983b41f27ae3978c5364f2a32
+      if ($LASTEXITCODE -ne 0) {throw 'Pack2SP checkout failed'}
+      $py=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+      if (!$py) {throw 'Python not found'}
+      & $py (Join-Path $src 'pack_native.py') $packer
+      if ($LASTEXITCODE -ne 0) {throw 'RPF packing failed'}
+      if (!(Test-Path (Join-Path $build 'DYZA16-Honda-V3-Props-DLC.zip'))) {throw 'Missing native DLC'}
+      $full=Join-Path $build 'full-dist'
+      New-Item -ItemType Directory -Force $full | Out-Null
+      Copy-Item (Join-Path $build 'dyza16hondav3') $full -Recurse
+      Copy-Item (Join-Path $dist 'scripts') $full -Recurse
+      Copy-Item (Join-Path $src 'README.txt'),(Join-Path $src 'layout.json') $full
+      Compress-Archive -Path (Join-Path $full '*') -DestinationPath (Join-Path $build 'DYZA16-Honda-V3-Premium-Overlay.zip') -Force
 artifacts:
-  - path: honda-v2/DYZA16-Honda-V2-Display-DLL.zip
-    name: Honda-V2-Display
-  - path: honda-v2/output/DYZA16-Honda-Display.dll
-    name: Honda-V2-DLL
+  - path: honda-v3/build/DYZA16-Honda-V3-Premium-Overlay.zip
+    name: Honda-V3-Premium
+  - path: honda-v3/build/DYZA16-Honda-V3-Props-DLC.zip
+    name: Honda-V3-Native-Props
+  - path: honda-v3/build/HondaV3-Props.blend
+    name: Honda-V3-Blender-Source
+  - path: honda-v3/build/*report.json
+    name: Honda-V3-Verification
+on_failure:
+  - ps: |
+      $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'honda-v3/build'
+      if (Test-Path $p) {Get-ChildItem $p -File | Where-Object {$_.Extension -in @('.log','.json')} | ForEach-Object {Push-AppveyorArtifact $_.FullName}}
