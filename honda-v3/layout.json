@@ -1,0 +1,127 @@
+{
+  "center": [
+    -487.568,
+    -143.271,
+    41.68
+  ],
+  "floorZ": 38.14,
+  "upperZ": 42.45,
+  "orientation": 150,
+  "notes": "Positions derived from original Honda entity and ground/upper prop heights; candidate layout, not collision tested. Original Honda V2 stays installed.",
+  "bikes": [
+    {
+      "model": "sh350",
+      "label": "SH 350i",
+      "x": -487,
+      "y": -144,
+      "z": 38.14,
+      "h": 150,
+      "rgb": [
+        24,
+        25,
+        28
+      ]
+    },
+    {
+      "model": "ninjalead",
+      "label": "Lead",
+      "x": -489.65,
+      "y": -145.5,
+      "z": 38.14,
+      "h": 150,
+      "rgb": [
+        242,
+        239,
+        230
+      ]
+    },
+    {
+      "model": "evvario150v1",
+      "label": "Vario 150",
+      "x": -484.35,
+      "y": -142.5,
+      "z": 38.14,
+      "h": 150,
+      "rgb": [
+        190,
+        15,
+        29
+      ]
+    }
+  ],
+  "props": [
+    {
+      "model": "dyzh3_pad",
+      "x": -487,
+      "y": -144,
+      "z": 38.14,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_pad",
+      "x": -489.65,
+      "y": -145.5,
+      "z": 38.14,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_pad",
+      "x": -484.35,
+      "y": -142.5,
+      "z": 38.14,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_counter",
+      "x": -492,
+      "y": -150,
+      "z": 38.14,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_rack",
+      "x": -481.2,
+      "y": -147.5,
+      "z": 38.14,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_sofa",
+      "x": -487.7,
+      "y": -149.5,
+      "z": 42.45,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_table",
+      "x": -487,
+      "y": -148,
+      "z": 42.45,
+      "h": 150
+    },
+    {
+      "model": "dyzh3_service",
+      "x": -478.8,
+      "y": -146.8,
+      "z": 38.14,
+      "h": 150
+    }
+  ],
+  "lights": [
+    [
+      -487,
+      -144,
+      41.5
+    ],
+    [
+      -489.65,
+      -145.5,
+      41.5
+    ],
+    [
+      -484.35,
+      -142.5,
+      41.5
+    ]
+  ]
+}
