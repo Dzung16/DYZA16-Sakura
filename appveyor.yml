@@ -1,4 +1,4 @@
-version: 'Sakura-2.4.{build}'
+version: 'Sakura-3.0.{build}'
 image: Visual Studio 2022
 platform: x64
 branches:
@@ -43,6 +43,10 @@ build_script:
       $env:SAKURA_ADDONS = $addons
       $env:BLENDER_USER_SCRIPTS = $work
       $env:CI = 'true'
+      $py = (Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+      if (!$py) { throw 'Bundled Python not found' }
+      & $py ../v3/upgrade.py
+      if ($LASTEXITCODE -ne 0) { throw 'V3 source preparation failed' }
       $stdout = Join-Path (Resolve-Path build).Path 'blender-stdout.log'
       $stderr = Join-Path (Resolve-Path build).Path 'blender-stderr.log'
       # Keep the Windows process handle alive before waiting (PowerShell 5.1 ExitCode can be null).
@@ -75,6 +79,13 @@ build_script:
         Write-Host "Verified native resource: $name ($($bytes.Length) bytes)"
       }
       Copy-Item $reportPath build/native_report.json -Force
+      $mapPath = 'build/native/dyza16sakura_avenue.ymap'
+      if (!(Test-Path -LiteralPath $mapPath)) { throw 'Missing native YMAP' }
+      $mapBytes = [IO.File]::ReadAllBytes((Resolve-Path $mapPath).Path)
+      if ($mapBytes.Length -le 16 -or [Text.Encoding]::ASCII.GetString($mapBytes,0,4) -ne 'RSC7') { throw 'Invalid native YMAP' }
+      $mapReport = Get-Content build/native/map_report.json -Raw | ConvertFrom-Json
+      if (!$mapReport.native_roundtrip -or $mapReport.entity_count -ne 24) { throw 'Native map roundtrip failed' }
+      Copy-Item build/native/map_report.json build/map_report.json
       if ($null -eq $exitCode) { Write-Warning 'Process exit code unavailable; validated exporter completion marker, mesh report, and all six resource headers.' }
       Write-Host 'Native export verified; proceeding to DLC packing.'
       $packer = Join-Path $work 'Pack2SP'
@@ -89,17 +100,17 @@ build_script:
       $report = Get-Content build/pack_report.json -Raw | ConvertFrom-Json
       if ($report.status -ne 'archive_structure_verified') { throw 'RPF verification failed' }
       if ((Get-FileHash build/dyza16sakura/dlc.rpf -Algorithm SHA256).Hash -ne $report.sha256) { throw 'DLC hash mismatch' }
-      Compress-Archive -Path build/dyza16sakura,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-DLC.zip -Force
-      Push-AppveyorArtifact build/DYZA16-Sakura-DLC.zip
+      Compress-Archive -Path build/dyza16sakura,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-V3-DLC.zip -Force
+      Push-AppveyorArtifact build/DYZA16-Sakura-V3-DLC.zip
       & dotnet build Dyza16Sakura.csproj -c Release
       if ($LASTEXITCODE -ne 0) { throw 'DLL compilation failed' }
       New-Item -ItemType Directory -Force build/scripts | Out-Null
       Copy-Item -LiteralPath bin/x64/Release/net48/Dyza16Sakura.dll -Destination build/scripts/
       Copy-Item scripts/Dyza16Sakura.ini build/scripts/
-      Compress-Archive -Path build/dyza16sakura,build/scripts,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-SP-V2.zip -Force
+      Compress-Archive -Path build/dyza16sakura,build/scripts,build/dlclist_entry.txt -DestinationPath build/DYZA16-Sakura-SP-V3.zip -Force
       Set-Location ..
 artifacts:
-  - path: source/build/DYZA16-Sakura-SP-V2.zip
+  - path: source/build/DYZA16-Sakura-SP-V3.zip
     name: Sakura-SP
   - path: source/build/*report.json
     name: Sakura-diagnostics
