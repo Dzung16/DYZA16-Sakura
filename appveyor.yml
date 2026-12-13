@@ -1,9 +1,9 @@
-version: 'CircleK-6.0.{build}'
+version: 'CircleK-7.0.{build}'
 image: Visual Studio 2022
 platform: x64
 branches:
   only:
-    - circlek-v6
+    - circlek-v7
 test: off
 build_script:
   - ps: |
@@ -13,6 +13,7 @@ build_script:
       if (!(Test-Path -LiteralPath $zip)) { throw 'Upload CircleK V6 NativeBuildSource ZIP to this branch first' }
       if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '31cccf0117429dfdcb79b0a9db451d10004201302ec1263273475614622669e7') { throw 'Source checksum mismatch' }
       Expand-Archive -LiteralPath $zip -DestinationPath ck_source -Force
+      Copy-Item circlek_v7_signprep.py ck_source/tools/signprep.py
       Set-Location ck_source
       New-Item -ItemType Directory -Force build | Out-Null
       $work = Join-Path $env:TEMP 'dyza-ck-tools'
@@ -51,37 +52,16 @@ build_script:
         if ($null -ne $exitCode -and $exitCode -ne 0) { throw "$stage failed: $exitCode" }
         if (!(Select-String -LiteralPath $stdout -SimpleMatch $marker -Quiet)) { throw "$stage completion marker missing" }
       }
-      Run-Blender 'tools/export_native.py' 'export' 'Native GEN8 props exported; game not tested'
-      $names = @('dyza_ck_roof_k','dyza_ck_facade','dyza_ck_side_k','dyza_ck_standee','dyza_ck_bin','dyza_ck_bench','dyza_ck_table','dyza_ck_planter')
-      $nativeReport = Get-Content build/native/native_report.json -Raw | ConvertFrom-Json
-      foreach ($n in $names) {
-        if (!$nativeReport.PSObject.Properties[$n] -or $nativeReport.$n.triangles -le 0) { throw "Missing report: $n" }
-      }
-      foreach ($n in @($names | ForEach-Object { "$_.ydr" }) + @('dyza16ckprops.ytyp')) {
-        $p = Join-Path build/native $n
-        $bytes = [IO.File]::ReadAllBytes((Resolve-Path $p).Path)
-        if ($bytes.Length -le 16 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'RSC7') { throw "Invalid native resource $n" }
-      }
-      $packer = Join-Path $work 'Pack2SP'
-      Run-Git @('clone','https://github.com/enart2000/Pack2SP.git',$packer)
-      Run-Git @('-C',$packer,'checkout','89de76d39eaf2da983b41f27ae3978c5364f2a32')
-      $py = (Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
-      if (!$py) { throw 'Bundled Python missing' }
-      & $py tools/pack_story.py $packer
-      if ($LASTEXITCODE -ne 0) { throw 'RPF packing failed' }
-      $pack = Get-Content build/pack_report.json -Raw | ConvertFrom-Json
-      if ($pack.status -ne 'archive_structure_verified' -or (Get-FileHash build/dyza16ckprops/dlc.rpf -Algorithm SHA256).Hash -ne $pack.sha256) { throw 'RPF verification failed' }
-      Copy-Item build/native/native_report.json build/native_report.json
-      Compress-Archive -Path build/dyza16ckprops,build/dlclist_entry.txt -DestinationPath build/DYZA16-CircleK-V6-Props-DLC.zip -Force
-      Push-AppveyorArtifact build/DYZA16-CircleK-V6-Props-DLC.zip
-      Run-Blender 'tools/audit_entry.py' 'audit' 'V6 mesh audit completed:'
-      if (!(Test-Path build/mesh_audit/mesh_report.json)) { throw 'Mesh report missing' }
-      Compress-Archive -Path build/mesh_audit -DestinationPath build/DYZA16-CircleK-V6-MeshAudit.zip -Force
-      Push-AppveyorArtifact build/DYZA16-CircleK-V6-MeshAudit.zip
+      Run-Blender 'tools/signprep.py' 'signprep' 'V7 exact sign preparation completed: 3 drawables'
+      if (!(Test-Path build/signprep/signprep_report.json)) { throw 'Sign preparation report missing' }
+      $report = Get-Content build/signprep/signprep_report.json -Raw | ConvertFrom-Json
+      if ($report.status -ne 'read_only_no_mesh_replacement') { throw 'Unexpected status' }
+      Compress-Archive -Path build/signprep -DestinationPath build/DYZA16-CircleK-V7-SignPrep.zip -Force
+      Push-AppveyorArtifact build/DYZA16-CircleK-V7-SignPrep.zip
       Set-Location ..
 artifacts:
-  - path: ck_source/build/*report.json
-    name: CircleK-diagnostics
+  - path: ck_source/build/signprep/signprep_report.json
+    name: CircleK-V7-diagnostics
 on_failure:
   - ps: |
       $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'ck_source/build'
