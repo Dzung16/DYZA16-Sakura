@@ -1,0 +1,1 @@
+Upload the unmodified LangBacHo.skp here. Size: 616819 bytes. SHA256: bc26c1b3b0529a01719006ac1cfa6525e59fe5ba443402f0474f03e8278365e3. Commit the upload to hanoi-badinh-skp (without [skip ci]) to trigger AppVeyor V0.2. No sample fallback. Only publish source material you have permission to distribute.
