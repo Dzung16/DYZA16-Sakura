@@ -1,4 +1,4 @@
-version: 'BaDinh-SKP-V0.1.{build}'
+version: 'BaDinh-SKP-V0.2.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -30,14 +30,9 @@ build_script:
       }
       $source=Join-Path $src 'input/LangBacHo.skp'
       $mode='actual'
-      if (!(Test-Path $source)) {
-        $mode='public-sample-smoke-test'
-        $source=Join-Path $work 'modern_house.skp'
-        Invoke-WebRequest 'https://raw.githubusercontent.com/iamahsanmehmood/openskp/v1.8.0/examples/web-viewer/samples/modern_house.skp' -OutFile $source
-      } else {
-        $expected='BC26C1B3B0529A01719006AC1CFA6525E59FE5BA443402F0474F03E8278365E3'
-        if ((Get-FileHash $source -Algorithm SHA256).Hash -ne $expected) {throw 'Actual source SHA256 differs from supplied SKP'}
-      }
+      if (!(Test-Path $source)) {throw 'Upload original LangBacHo.skp into hanoi-badinh/input before building'}
+      $expected='BC26C1B3B0529A01719006AC1CFA6525E59FE5BA443402F0474F03E8278365E3'
+      if ((Get-FileHash $source -Algorithm SHA256).Hash -ne $expected) {throw 'Actual source SHA256 differs from supplied SKP'}
       $mode | Set-Content (Join-Path $build 'input-mode.txt') -Encoding ASCII
       Write-Host "INPUT MODE: $mode"
       $blzip=Join-Path $work 'blender.zip'
@@ -62,7 +57,7 @@ build_script:
       Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','audit_blender.py') $src 'blender-audit'
       $a=Get-Content (Join-Path $build 'blender_report.json') -Raw | ConvertFrom-Json
       if (!$a.sollumz_registered -or $a.object_count -le 0) {throw 'Blender audit failed'}
-      $name=if ($mode -eq 'actual') {'DYZA16-BaDinh-SKP-Import-Audit.zip'} else {'DYZA16-BaDinh-TOOLS-SMOKE-SAMPLE.zip'}
+      $name='DYZA16-BaDinh-SKP-Import-Audit.zip'
       Compress-Archive -Path (Join-Path $build 'LangBac-import.glb'),(Join-Path $build 'LangBac-Imported.blend'),(Join-Path $build 'skp_report.json'),(Join-Path $build 'blender_report.json'),(Join-Path $build 'input-mode.txt') -DestinationPath (Join-Path $build $name) -Force
       Push-AppveyorArtifact (Join-Path $build $name)
 on_failure:
