@@ -1,89 +1,71 @@
-version: 'Honda-V3.1.{build}'
+version: 'BaDinh-SKP-V0.1.{build}'
 image: Visual Studio 2022
 branches:
   only:
-    - honda-v3-premium
+    - hanoi-badinh-skp
 test: off
 build_script:
   - ps: |
       $ErrorActionPreference='Stop'
       $ProgressPreference='SilentlyContinue'
       $root=(Get-Location).Path
-      $src=Join-Path $root 'honda-v3'
+      $src=Join-Path $root 'hanoi-badinh'
       $build=Join-Path $src 'build'
-      New-Item -ItemType Directory -Force $build | Out-Null
-      & dotnet build (Join-Path $src 'DYZA16HondaV3.csproj') -c Release -o (Join-Path $build 'managed') --nologo
-      if ($LASTEXITCODE -ne 0) {throw 'Honda V3 DLL compilation failed'}
-      $dll=Join-Path $build 'managed/DYZA16-Honda-V3.dll'
-      if (!(Test-Path $dll)) {throw 'Missing DLL'}
-      if ([Reflection.AssemblyName]::GetAssemblyName($dll).Name -ne 'DYZA16-Honda-V3') {throw 'Wrong DLL'}
-      $dist=Join-Path $build 'script-dist'
-      New-Item -ItemType Directory -Force (Join-Path $dist 'scripts') | Out-Null
-      Copy-Item $dll (Join-Path $dist 'scripts')
-      Copy-Item (Join-Path $src 'README.txt') $dist
-      Copy-Item (Join-Path $src 'layout.json') $dist
-      Compress-Archive -Path (Join-Path $dist '*') -DestinationPath (Join-Path $build 'DYZA16-Honda-V3-Display-DLL.zip') -Force
-      Push-AppveyorArtifact (Join-Path $build 'DYZA16-Honda-V3-Display-DLL.zip')
-      $work=Join-Path $env:TEMP 'dyzahonda3-tools'
-      New-Item -ItemType Directory -Force $work | Out-Null
+      $work=Join-Path $env:TEMP 'dyza-badinh-tools'
+      New-Item -ItemType Directory -Force $build,$work | Out-Null
+      function Run-Native([string]$exe,[string[]]$arguments,[string]$cwd,[string]$stage) {
+        $stdout=Join-Path $build "$stage-stdout.log"
+        $stderr=Join-Path $build "$stage-stderr.log"
+        $p=Start-Process -FilePath $exe -ArgumentList ($arguments | ForEach-Object { '"' + $_ + '"' }) -WorkingDirectory $cwd -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $handle=$p.Handle
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while (!$p.WaitForExit(15000)) {
+          Write-Host ("{0} running: {1:N0}s" -f $stage,$clock.Elapsed.TotalSeconds)
+          if ($clock.Elapsed.TotalMinutes -gt 30) { $p.Kill();$p.WaitForExit();throw "$stage timed out" }
+        }
+        $p.WaitForExit()
+        Get-Content $stdout
+        Get-Content $stderr
+        if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { throw "$stage failed: exit $($p.ExitCode)" }
+      }
+      $source=Join-Path $src 'input/LangBacHo.skp'
+      $mode='actual'
+      if (!(Test-Path $source)) {
+        $mode='public-sample-smoke-test'
+        $source=Join-Path $work 'modern_house.skp'
+        Invoke-WebRequest 'https://raw.githubusercontent.com/iamahsanmehmood/openskp/v1.8.0/examples/web-viewer/samples/modern_house.skp' -OutFile $source
+      } else {
+        $expected='BC26C1B3B0529A01719006AC1CFA6525E59FE5BA443402F0474F03E8278365E3'
+        if ((Get-FileHash $source -Algorithm SHA256).Hash -ne $expected) {throw 'Actual source SHA256 differs from supplied SKP'}
+      }
+      $mode | Set-Content (Join-Path $build 'input-mode.txt') -Encoding ASCII
+      Write-Host "INPUT MODE: $mode"
       $blzip=Join-Path $work 'blender.zip'
       Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
       Expand-Archive $blzip -DestinationPath $work -Force
       $bl=(Get-ChildItem $work -Recurse -Filter blender.exe | Select-Object -First 1).FullName
       if (!$bl) {throw 'Blender not found'}
+      $py=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+      if (!$py) {throw 'Blender Python not found'}
+      Run-Native $py @('-m','ensurepip','--upgrade') $src 'ensurepip'
+      Run-Native $py @('-m','pip','install','--disable-pip-version-check','openskp==1.8.0') $src 'openskp-install'
+      Run-Native $py @((Join-Path $src 'convert_skp.py'),$source,(Join-Path $build 'LangBac-import.glb')) $src 'skp-convert'
+      $report=Get-Content (Join-Path $build 'skp_report.json') -Raw | ConvertFrom-Json
+      if ($report.meshes -le 0) {throw 'Empty GLB'}
       $addons=Join-Path $work 'addons'
       New-Item -ItemType Directory -Force $addons | Out-Null
-      function Run-Git([string[]]$arguments) {
-        $id=[Guid]::NewGuid().ToString('N')
-        $stdoutGit=Join-Path $build "git-$id-stdout.log"
-        $stderrGit=Join-Path $build "git-$id-stderr.log"
-        $p=Start-Process -FilePath (Get-Command git.exe).Source -ArgumentList ($arguments | ForEach-Object { '"' + $_ + '"' }) -PassThru -NoNewWindow -RedirectStandardOutput $stdoutGit -RedirectStandardError $stderrGit
-        $handleGit=$p.Handle
-        $p.WaitForExit()
-        Get-Content $stdoutGit
-        Get-Content $stderrGit
-        if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw "Git failed (exit $($p.ExitCode)): $($arguments -join ' ')"}
-      }
-      Run-Git @('clone','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $addons 'Sollumz'))
-      $env:HONDA_ADDONS=$addons
+      $git=(Get-Command git.exe).Source
+      Run-Native $git @('clone','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $addons 'Sollumz')) $src 'git-sollumz'
+      $env:BADINH_ADDONS=$addons
       $env:BLENDER_USER_SCRIPTS=$work
       $env:CI='true'
-      $stdout=Join-Path $build 'blender-stdout.log'
-      $stderr=Join-Path $build 'blender-stderr.log'
-      $proc=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','export_native.py') -WorkingDirectory $src -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
-      $handle=$proc.Handle
-      $clock=[Diagnostics.Stopwatch]::StartNew()
-      while (!$proc.WaitForExit(15000)) {Write-Host ("Blender running: {0:N0}s" -f $clock.Elapsed.TotalSeconds); if ($clock.Elapsed.TotalMinutes -gt 30) {$proc.Kill();$proc.WaitForExit();throw 'Blender timed out'}}
-      $proc.WaitForExit()
-      Get-Content $stdout;Get-Content $stderr
-      if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {throw 'Blender failed'}
-      if (!(Select-String -LiteralPath $stdout -SimpleMatch 'HONDA V3 NATIVE EXPORT VERIFIED' -Quiet)) {throw 'Export verification missing'}
-      $report=Get-Content (Join-Path $build 'native_report.json') -Raw | ConvertFrom-Json
-      if (!$report.native_roundtrip -or $report.models.PSObject.Properties.Count -eq 0) {throw 'Invalid native report'}
-      $packer=Join-Path $work 'Pack2SP'
-      Run-Git @('clone','https://github.com/enart2000/Pack2SP.git',$packer)
-      Run-Git @('-C',$packer,'checkout','89de76d39eaf2da983b41f27ae3978c5364f2a32')
-      $py=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
-      if (!$py) {throw 'Python not found'}
-      & $py (Join-Path $src 'pack_native.py') $packer
-      if ($LASTEXITCODE -ne 0) {throw 'RPF packing failed'}
-      if (!(Test-Path (Join-Path $build 'DYZA16-Honda-V3-Props-DLC.zip'))) {throw 'Missing native DLC'}
-      $full=Join-Path $build 'full-dist'
-      New-Item -ItemType Directory -Force $full | Out-Null
-      Copy-Item (Join-Path $build 'dyza16hondav3') $full -Recurse
-      Copy-Item (Join-Path $dist 'scripts') $full -Recurse
-      Copy-Item (Join-Path $src 'README.txt'),(Join-Path $src 'layout.json') $full
-      Compress-Archive -Path (Join-Path $full '*') -DestinationPath (Join-Path $build 'DYZA16-Honda-V3-Premium-Overlay.zip') -Force
-artifacts:
-  - path: honda-v3/build/DYZA16-Honda-V3-Premium-Overlay.zip
-    name: Honda-V3-Premium
-  - path: honda-v3/build/DYZA16-Honda-V3-Props-DLC.zip
-    name: Honda-V3-Native-Props
-  - path: honda-v3/build/HondaV3-Props.blend
-    name: Honda-V3-Blender-Source
-  - path: honda-v3/build/*report.json
-    name: Honda-V3-Verification
+      Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','audit_blender.py') $src 'blender-audit'
+      $a=Get-Content (Join-Path $build 'blender_report.json') -Raw | ConvertFrom-Json
+      if (!$a.sollumz_registered -or $a.object_count -le 0) {throw 'Blender audit failed'}
+      $name=if ($mode -eq 'actual') {'DYZA16-BaDinh-SKP-Import-Audit.zip'} else {'DYZA16-BaDinh-TOOLS-SMOKE-SAMPLE.zip'}
+      Compress-Archive -Path (Join-Path $build 'LangBac-import.glb'),(Join-Path $build 'LangBac-Imported.blend'),(Join-Path $build 'skp_report.json'),(Join-Path $build 'blender_report.json'),(Join-Path $build 'input-mode.txt') -DestinationPath (Join-Path $build $name) -Force
+      Push-AppveyorArtifact (Join-Path $build $name)
 on_failure:
   - ps: |
-      $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'honda-v3/build'
-      if (Test-Path $p) {Get-ChildItem $p -File | Where-Object {$_.Extension -in @('.log','.json')} | ForEach-Object {Push-AppveyorArtifact $_.FullName}}
+      $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'hanoi-badinh/build'
+      if (Test-Path $p) {Get-ChildItem $p -File | Where-Object {$_.Extension -in @('.log','.json','.txt')} | ForEach-Object {Push-AppveyorArtifact $_.FullName}}
