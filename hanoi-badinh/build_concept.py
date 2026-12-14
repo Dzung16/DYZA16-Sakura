@@ -132,12 +132,54 @@ for i in range(19):
 bpy.ops.object.camera_add(location=(65,-175,100));cam=bpy.context.object;cam.name='Concept_camera';cam.rotation_euler=(Vector((0,-55,0))-cam.location).to_track_quat('-Z','Y').to_euler();cam.data.type='ORTHO';cam.data.ortho_scale=410;scene.camera=cam
 bpy.ops.object.light_add(type='SUN',location=(0,0,100));bpy.context.object.rotation_euler=(.5,-.5,-.5);bpy.context.object.data.energy=2.5
 scene.world.color=(.4,.4,.4)
-scene.render.engine='BLENDER_WORKBENCH';scene.render.resolution_x=1500;scene.render.resolution_y=900;scene.render.resolution_percentage=100
-scene.display.shading.color_type='MATERIAL';scene.display.shading.light='STUDIO';scene.display.shading.show_shadows=True;scene.display.shading.show_cavity=True
-scene.render.filepath=str(build/'BaDinh-V03-Concept.png')
-bpy.ops.wm.save_as_mainfile(filepath=str(build/'BaDinh-V03-Concept.blend'))
-bpy.ops.render.render(write_still=True)
-report={'source_unit_correction':.001,'source_dimensions_after_metre_correction_xyz':dims,'restored_materials':restored,'unmatched_materials':missing,'reference':reference,'grass_count':len(lawns.objects),'site_layout_status':'concept_not_surveyed','width_height_match_verified':False,'gta_placement':None,'native_export_performed':False,'game_tested':False,'notes':['Source building preserved without nonuniform stretching.','Lawn rectangle dimensions and count sourced; 30x7 arrangement inferred, not verified.','Steps, signage, flag cloth, lamps and trees provisional based on visual reference; no native collision or nighttime lights yet.']}
+# CI-safe: save scene without invoking a GPU renderer on Windows headless.
+# Draw a CPU-only SVG from evaluated scene geometry; no OpenGL, no render operator.
+import html
+from mathutils import Vector
+scene.render.resolution_x=1500;scene.render.resolution_y=900;scene.render.resolution_percentage=100
+scene.render.engine='CYCLES'
+scene.cycles.device='CPU'
+bpy.ops.wm.save_as_mainfile(filepath=str(build/'BaDinh-V031-Concept.blend'))
+print('BADINH BLEND SAVED',flush=True)
+bpy.context.view_layer.update()
+dg=bpy.context.evaluated_depsgraph_get()
+view=cam.matrix_world.inverted()
+scale=1500/cam.data.ortho_scale
+sun=Vector((-.4,-.65,1)).normalized()
+polys=[]
+for obj in scene.objects:
+    if obj.type not in {'MESH','FONT','CURVE'}:continue
+    ev=obj.evaluated_get(dg)
+    me=ev.to_mesh()
+    if not me:continue
+    try:
+        mw=ev.matrix_world
+        normal_matrix=mw.to_3x3().inverted_safe().transposed()
+        world=[mw@v.co for v in me.vertices]
+        vv=[view@v for v in world]
+        for p in me.polygons:
+            if len(p.vertices)<3:continue
+            mat=me.materials[p.material_index] if p.material_index<len(me.materials) else None
+            rgb=tuple(mat.diffuse_color[:3]) if mat else (.55,.55,.55)
+            if mat and mat.use_nodes:
+                bs=next((n for n in mat.node_tree.nodes if n.type=='BSDF_PRINCIPLED'),None)
+                if bs:rgb=tuple(bs.inputs['Base Color'].default_value[:3])
+            n=normal_matrix@p.normal
+            if n.length:n.normalize()
+            shade=.55+.45*max(0,n.dot(sun))
+            color='#'+''.join(f'{round(255*min(1,max(0,c*shade))**(1/2.2)):02x}' for c in rgb)
+            pts=' '.join(f'{750+vv[i].x*scale:.1f},{450-vv[i].y*scale:.1f}' for i in p.vertices)
+            depth=sum(vv[i].z for i in p.vertices)/len(p.vertices)
+            polys.append((depth,f'<polygon points="{pts}" fill="{color}"/>'))
+    finally:ev.to_mesh_clear()
+assert polys,'Empty CPU preview'
+svg=['<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900">','<rect width="1500" height="900" fill="#e2e8eb"/>']
+svg.extend(p[1] for p in sorted(polys,key=lambda p:p[0]))
+svg.append('<text x="30" y="35" font-family="sans-serif" font-size="20" fill="#1b2631">BA DINH V0.3.1 - CPU geometry preview (untextured)</text>')
+svg.append('</svg>')
+(build/'BaDinh-V031-Preview.svg').write_text('\n'.join(svg),encoding='utf-8')
+print('BADINH CPU PREVIEW VERIFIED',len(polys),flush=True)
+report={'preview_mode':'cpu_svg_geometry_untextured','gpu_render_performed':False,'source_unit_correction':.001,'source_dimensions_after_metre_correction_xyz':dims,'restored_materials':restored,'unmatched_materials':missing,'reference':reference,'grass_count':len(lawns.objects),'site_layout_status':'concept_not_surveyed','width_height_match_verified':False,'gta_placement':None,'native_export_performed':False,'game_tested':False,'notes':['Source building preserved without nonuniform stretching.','Lawn rectangle dimensions and count sourced; 30x7 arrangement inferred, not verified.','Steps, signage, flag cloth, lamps and trees provisional based on visual reference; no native collision or nighttime lights yet.']}
 assert len(lawns.objects)==210
 (build/'v03_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
-print('BADINH V03 CONCEPT VERIFIED')
+print('BADINH V031 CONCEPT VERIFIED',flush=True)
