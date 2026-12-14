@@ -1,4 +1,4 @@
-version: 'BaDinh-SKP-V0.2.{build}'
+version: 'BaDinh-Concept-V0.3.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -60,6 +60,12 @@ build_script:
       $name='DYZA16-BaDinh-SKP-Import-Audit.zip'
       Compress-Archive -Path (Join-Path $build 'LangBac-import.glb'),(Join-Path $build 'LangBac-Imported.blend'),(Join-Path $build 'skp_report.json'),(Join-Path $build 'blender_report.json'),(Join-Path $build 'input-mode.txt') -DestinationPath (Join-Path $build $name) -Force
       Push-AppveyorArtifact (Join-Path $build $name)
+      Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','build_concept.py') $src 'badinh-concept'
+      $c=Get-Content (Join-Path $build 'v03_report.json') -Raw | ConvertFrom-Json
+      if ($c.grass_count -ne 210 -or $c.source_unit_correction -ne 0.001) {throw 'Concept validation failed'}
+      $files=@((Join-Path $build 'BaDinh-V03-Concept.blend'),(Join-Path $build 'BaDinh-V03-Concept.png'),(Join-Path $build 'v03_report.json'))
+      Compress-Archive -Path $files -DestinationPath (Join-Path $build 'DYZA16-BaDinh-V03-Concept.zip') -Force
+      Push-AppveyorArtifact (Join-Path $build 'DYZA16-BaDinh-V03-Concept.zip')
 on_failure:
   - ps: |
       $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'hanoi-badinh/build'
