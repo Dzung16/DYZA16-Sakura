@@ -196,15 +196,7 @@ build_script:
               }
             }
           }
-          Get-ChildItem $src -File -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^(ground_batch_[0-4]|collision_stage|lod_stage)\.json
-          Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
-          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
-          & $python $crypt encrypt $diag $diagEnc
-          if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
-        }
-        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-      }
-} | Copy-Item -Destination $log -Force
+          Get-ChildItem $src -File -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^(ground_batch_[0-4]|collision_stage|lod_stage)\.json$'} | Copy-Item -Destination $log -Force
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
           $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
