@@ -29,3 +29,36 @@ ps=ps.replace("def export_plants(P,OUT,T,settings,col,material,mesh,load):","def
 ast.parse(ps);ast.parse(s);plant.write_text(ps,encoding='utf-8')
 ast.parse(s);f.write_text(s,encoding='utf-8')
 print('V12 stage patch syntax verified')
+
+
+# szio native DDS reload fails at the last mip of rectangular BGRA textures.
+# Square each existing mip independently; preserve pixel values, alpha, UVs.
+import json,struct
+def square_plant_dds(root):
+    root=Path(root); p=root/'plants'; mf=p/'materials.json'; defs=json.loads(mf.read_text())
+    for name,d in defs.items():
+        f=p/d['dds']; raw=f.read_bytes(); h=bytearray(raw[:128]); height,width,pitch,depth,mips=struct.unpack_from('<5I',h,12)
+        assert h[:4]==b'DDS ' and struct.unpack_from('<I',h,88)[0]==32 and h[84:88]==b'\0'*4
+        assert width>0 and height>0 and mips==max(width,height).bit_length()
+        assert width&(width-1)==0 and height&(height-1)==0
+        assert pitch==width*4 and depth==0
+        size=max(width,height); off=128; chunks=[]
+        for level in range(mips):
+            w=max(1,width>>level); hh=max(1,height>>level); s=max(1,size>>level)
+            data=raw[off:off+w*hh*4]; assert len(data)==w*hh*4; off+=len(data)
+            if w==hh: chunks.append(data); continue
+            rows=[]
+            for y in range(s):
+                row=data[(y*hh//s)*w*4:(y*hh//s+1)*w*4]
+                rows.append(b''.join(row[(x*w//s)*4:(x*w//s+1)*4] for x in range(s)))
+            chunks.append(b''.join(rows))
+        assert off==len(raw),name
+        if width!=height:
+            struct.pack_into('<III',h,12,size,size,size*4)
+            result=bytes(h)+b''.join(chunks)
+            assert len(result)==128+sum(max(1,size>>i)**2*4 for i in range(mips))
+            f.write_bytes(result);d['dds_size']=[size,size]
+            print('PLANT DDS SQUARE',name,width,height,'->',size,size,'mips',mips,flush=True)
+    mf.write_text(json.dumps(defs,indent=2))
+square_plant_dds(p)
+print('PLANT DDS MIP PREFLIGHT VERIFIED',flush=True)
