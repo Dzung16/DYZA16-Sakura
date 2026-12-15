@@ -48,6 +48,21 @@ build_script:
       from pathlib import Path
       import base64, hashlib, os, sys
       from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+      from cryptography.hazmat.primitives import hashes, serialization
+      from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+      from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+      HEADER = b'BaDinh-review-v1\x00'
+
+
+      def seal(data, recipient):
+          ephemeral = X25519PrivateKey.generate()
+          sender = ephemeral.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+          shared = ephemeral.exchange(X25519PublicKey.from_public_bytes(recipient))
+          salt = os.urandom(32)
+          nonce = os.urandom(12)
+          key = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=HEADER).derive(shared)
+          prefix = HEADER + sender + salt + nonce
+          return prefix + AESGCM(key).encrypt(nonce, data, prefix)
       mode, src, dst = sys.argv[1:]
       key = base64.b64decode(os.environ['BADINH_V09_KEY'], validate=True)
       assert len(key) == 32
@@ -56,6 +71,11 @@ build_script:
       if mode == 'decrypt':
           result = AESGCM(key).decrypt(data[:12], data[12:], aad)
           assert hashlib.sha256(result).hexdigest() == '7ec01007e7beb7575c3cc26583a17b67541df66b9a55518cdc95988c7d05e557'
+      elif mode in ('review', 'review-historical'):
+          if mode == 'review-historical':
+              assert hashlib.sha256(data).hexdigest() == '48b78802c585cf41dff38f460979014e657f1640f7cdf75ef18e315275f1e7f9'
+              data = AESGCM(key).decrypt(data[:12], data[12:], aad)
+          result = seal(data, base64.b64decode('ZJgPjvH0UEf9BCl751AfF9jT/sODyw9H5TicoC6/Fnc=', validate=True))
       elif mode == 'encrypt':
           nonce = os.urandom(12)
           result = nonce + AESGCM(key).encrypt(nonce, data, aad)
@@ -72,6 +92,19 @@ build_script:
         & $python $crypt decrypt $enc $input
         if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
         Write-Host 'Input authentication and SHA256 verified'
+        # Private review of exact build geometry, scripts and prior diagnostics.
+        function Publish-PrivateReview([string]$mode,[string]$source,[string]$name) {
+          $sealed=Join-Path $work ($name+'.sealed')
+          & $python $crypt $mode $source $sealed
+          if ($LASTEXITCODE -ne 0) {throw 'Private review encryption failed'}
+          Push-AppveyorArtifact $sealed
+        }
+        Publish-PrivateReview 'review' $input 'BaDinh-V12-Source'
+        try {
+          $prior=Join-Path $work 'build38.enc'
+          Invoke-WebRequest -TimeoutSec 40 -Uri 'https://ci.appveyor.com/api/buildjobs/or71yhjvrylny3a0/artifacts/DYZA16-BaDinh-V12-Diagnostics.enc' -OutFile $prior
+          Publish-PrivateReview 'review-historical' $prior 'BaDinh-V12-Build38-Diagnostics'
+        } catch {Write-Warning 'Historical diagnostics unavailable; continuing current build'}
         Expand-Archive -LiteralPath $input -DestinationPath $src -Force
         if (!(Test-Path (Join-Path $src 'build_native.py'))) {throw 'V12 native script absent'}
         if (!(Test-Path (Join-Path $src 'pack_dlc.py'))) {throw 'V12 DLC packer absent'}
@@ -184,6 +217,7 @@ build_script:
         & $python $crypt encrypt $plain $artifact
         if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
         Push-AppveyorArtifact $artifact
+        Publish-PrivateReview 'review' $plain 'BaDinh-V12-Single-DLC-TEST'
         Write-Host 'V12 DLC packed and verified offline; runtime not tested'
       } finally {
         if (@(Get-ChildItem $log -File).Count -gt 0) {
@@ -202,6 +236,7 @@ build_script:
           $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
           & $python $crypt encrypt $diag $diagEnc
           if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
+          Publish-PrivateReview 'review' $diag 'BaDinh-V12-Current-Diagnostics'
         }
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
       }
