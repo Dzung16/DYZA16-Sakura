@@ -1,9 +1,9 @@
-"""V0.5 native module staging. Local coordinates ONLY; never install local map in GTA."""
+"""V0.8 world-placement native staging. Original terrain and collision are NOT cleared; do not install as replacement."""
 import bpy, os, sys, json, math, hashlib, struct, zlib, zipfile
 from pathlib import Path
 import numpy as np
 from mathutils import Matrix, Vector, Quaternion
-root=Path(__file__).resolve().parent; build=root/'build'; out=build/'native_v05'; out.mkdir(exist_ok=True)
+root=Path(__file__).resolve().parent; build=root/'build'; out=build/'native_v08_site'; out.mkdir(exist_ok=True)
 tex=build/'dds_v05';tex.mkdir(exist_ok=True)
 bpy.ops.wm.open_mainfile(filepath=str(build/'BaDinh-V04-Layout.blend'))
 sys.path.insert(0,os.environ['BADINH_ADDONS'])
@@ -37,15 +37,41 @@ T=Matrix.Translation(Vector((0,0,-lo.z*zz))) @ Matrix.Diagonal((xy,xy,zz,1))
 for o in source:o.matrix_world=T@o.matrix_world
 bpy.context.view_layer.update();lo,hi=bounds(source)
 assert abs((hi-lo).x-41.2)<.02 and abs((hi-lo).z-21.6)<.02
-# Preserve a gap-free rear foundation under the source and landscape. Existing paved court starts at y=-15.
+# Rear foundation strictly within V07 union footprint; no full-width rear slab.
 ground=bpy.data.collections['02_SQUARE_PAVEMENT']
 paving=bpy.data.materials['BD_paving']
-for i in range(10):
-    bpy.ops.mesh.primitive_cube_add(size=1,location=((i-4.5)*36.7,8,-.18))
-    o=bpy.context.object;o.name=f'RearFoundation_{i:02}';o.scale=(36.7,46,.30)
-    bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
-    for c in list(o.users_collection):c.objects.unlink(o)
-    ground.objects.link(o);o.data.materials.append(paving)
+rects=[(-91,91,-15,12),(-100,-91,3,11),(91,100,3,11),(-23,23,12,30)]
+for j,(x0,x1,y0,y1) in enumerate(rects):
+    n=math.ceil((x1-x0)/36.7)
+    for i in range(n):
+        dx=(x1-x0)/n
+        bpy.ops.mesh.primitive_cube_add(size=1,location=(x0+(i+.5)*dx,(y0+y1)/2,-.18))
+        o=bpy.context.object;o.name=f'RearFoundation_{j:02}_{i:02}';o.scale=(dx,y1-y0,.30)
+        bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+        for c in list(o.users_collection):c.objects.unlink(o)
+        ground.objects.link(o);o.data.materials.append(paving)
+# Remove rear tree groups whose outer crown extends outside the shortened corridor.
+# Preserve their existing scale and the rest of the site.
+decor=bpy.data.collections['05_PUBLIC_LANDSCAPE']
+for o in list(decor.objects):
+    if o.name.startswith(('Tree_trunk_','Tree_crown_')):
+        parts=o.name.split('_')
+        tree_x=int(parts[2])*(24+int(parts[3])*8)
+        if abs(tree_x)>88:
+            bpy.data.objects.remove(o,do_unlink=True)
+bpy.context.view_layer.update()
+# Verify source objects against the union of the four surveyed rectangles.
+# A conservative per-object bounding box containment check by partitioning XY.
+survey_rects=[(-183.5,183.5,-152,-15),(-91,91,-22,12),(-23,23,-30,30),(-100,100,3,11)]
+def covered(a,b,tol=.035):
+    xs=sorted({a.x,b.x,*[x for r in survey_rects for x in r[:2] if a.x<x<b.x]})
+    ys=sorted({a.y,b.y,*[y for r in survey_rects for y in r[2:] if a.y<y<b.y]})
+    def ok(x,y):
+        return any(x0-tol<=x<=x1+tol and y0-tol<=y<=y1+tol for x0,x1,y0,y1 in survey_rects)
+    return all(ok(x,y) for x in xs for y in ys) and all(ok((x0+x1)/2,(y0+y1)/2) for x0,x1 in zip(xs,xs[1:]) for y0,y1 in zip(ys,ys[1:]))
+for obj in source+[o for c in (ground,bpy.data.collections['03_210_GRASS_PLOTS'],bpy.data.collections['04_SIDE_STEPS_AND_SIGNS'],decor) for o in c.objects if o.type=='MESH']:
+    a,b=bounds([obj])
+    assert covered(a,b), f'Outside surveyed footprint: {obj.name} {tuple(a)} {tuple(b)}'
 # Replace stale collision-source copies from V0.4; rebuild directly from updated render geometry.
 old=bpy.data.collections.get('06_COLLISION_SOURCE')
 if old:
@@ -161,6 +187,9 @@ def verify_collision(asset,expected,name,stage):
     print('COLLISION VERIFIED',stage,name,nv,np,flush=True)
     return nv,np
 archetypes=[];entities=[];report={};global_lo=[];global_hi=[]
+site_anchor=Vector((-1200.,-35.,49.6))
+site_rot=Quaternion((0,0,1),math.radians(140.5))
+def world(v): return site_anchor+site_rot@v
 for i,(name,objects) in enumerate(sorted(groups.items())):
     a,b=bounds(objects);origin=(a+b)/2;origin.z=0
     ob=join_copy(objects,origin,name+'_mesh')
@@ -217,25 +246,28 @@ for i,(name,objects) in enumerate(sorted(groups.items())):
     archetypes.append(Archetype(name=name,type=ArchetypeType.BASE,flags=32,special_attribute=0,lod_dist=lod,hd_texture_dist=65.0,texture_dictionary='',clip_dictionary='',drawable_dictionary='',physics_dictionary='',asset_name=name,asset_type=ArchetypeAssetType.DRAWABLE,bb_min=aa,bb_max=bb,bs_center=center,bs_radius=radius,extensions=[]))
     flags=EntityFlags.IS_STATIC
     if not coltri:flags|=EntityFlags.DISABLE_EMBEDDED_COLLISIONS
-    entities.append(Entity(archetype_name=name,position=origin,rotation=Quaternion((1,0,0,0)),scale_xy=1.,scale_z=1.,flags=flags,guid=16050000+i,parent_index=-1,lod_dist=lod,child_lod_dist=0.,lod_level=EntityLodLevel.ORPHANHD,priority_level=EntityPriorityLevel.REQUIRED,num_children=0,ambient_occlusion_multiplier=255,artificial_ambient_occlusion=255,tint_value=0,extensions=[]))
-    global_lo.append(origin+aa);global_hi.append(origin+bb)
+    entities.append(Entity(archetype_name=name,position=world(origin),rotation=site_rot,scale_xy=1.,scale_z=1.,flags=flags,guid=16050000+i,parent_index=-1,lod_dist=lod,child_lod_dist=0.,lod_level=EntityLodLevel.ORPHANHD,priority_level=EntityPriorityLevel.REQUIRED,num_children=0,ambient_occlusion_multiplier=255,artificial_ambient_occlusion=255,tint_value=0,extensions=[]))
+    corners=[world(origin+Vector((x,y,z))) for x in (aa.x,bb.x) for y in (aa.y,bb.y) for z in (aa.z,bb.z)]
+    global_lo.append(Vector(tuple(min(v[k] for v in corners) for k in range(3))))
+    global_hi.append(Vector(tuple(max(v[k] for v in corners) for k in range(3))))
     report[name]={'source_objects':len(objects),'triangles':len(ob.data.loop_triangles),'collision_triangles':coltri,'native_collision_vertices':native_col_vertices,'native_collision_primitives':native_col_primitives,'origin':list(origin),'bounds':[list(aa),list(bb)],'bytes':f.stat().st_size}
     print('NATIVE',name,report[name],flush=True)
 save_asset(AssetMapTypes(name='bd5_types',archetypes=archetypes),targets,out,'bd5_types')
 assert try_load_asset(out/'bd5_types.ytyp') is not None
 low=Vector(tuple(min(v[k] for v in global_lo) for k in range(3)));high=Vector(tuple(max(v[k] for v in global_hi) for k in range(3)))
 pad=Vector((250,250,250))
-# Local map for offline native validation only. Never pack it into a DLC until site placement is measured.
-name='bd5_local_only'
+# World-space placement staging only. Native original terrain and collision still require clipping.
+name='bd8_site_staging'
 save_asset(AssetMapData(name=name,content_flags=MapContentFlags.HAS_ENTITIES_HD,entities_extents=(low,high),streaming_extents=(low-pad,high+pad),entities=entities),targets,out,name)
 mp=out/(name+'.ymap');loaded=try_load_asset(mp)
 assert isinstance(loaded,AssetMapData) and len(loaded.entities)==len(entities)
 for actual,expected in zip(loaded.entities,entities):
     assert (Vector(actual.position)-Vector(expected.position)).length<.02
+    assert abs(Quaternion(actual.rotation).dot(Quaternion(expected.rotation)))>.9999
 for f in out.glob('*'):
     if f.suffix in ('.ydr','.ytyp','.ymap'):
         data=f.read_bytes();assert data[:4]==b'RSC7'
         d=zlib.decompressobj(-15);d.decompress(data[16:]);d.flush();assert d.eof and not d.unused_data,f
-info={'native_roundtrip':True,'collision_hierarchy':'COMPOSITE > EMPTY BVH > POLY_TRIANGLE mesh','world_placement_verified':False,'installable_dlc':False,'game_tested':False,'facade_direction':'-Y verified against door mesh','calibration_xy':xy,'calibration_z':zz,'calibrated_building_bounds_m':[list(lo),list(hi)],'calibrated_dimensions_m':list(hi-lo),'site_bounds_local_m':[list(low),list(high)],'models':report,'textures':texture_report,'entity_count':len(entities),'collision_models':sum(r['collision_triangles']>0 for r in report.values()),'collision_mode':'embedded YDR, no duplicate YBN','limitations':['Envelope calibrated only, depth and exterior details not surveyed.','Local YMAP must not be installed; world placement not selected.','Opaque default shaders; glass and lighting not final.','No separate simplified LOD meshes yet.','Collision is derived from source geometry and not runtime tested.']}
-(build/'v05_native_report.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
-print('BADINH V051 NATIVE STAGING VERIFIED',flush=True)
+info={'native_roundtrip':True,'collision_hierarchy':'COMPOSITE > EMPTY BVH > POLY_TRIANGLE mesh','world_placement_verified':True,'placement_scope':'offline native roundtrip only','site_anchor_xyz':list(site_anchor),'site_rotation_deg':140.5,'original_collision_cleared':False,'installable_dlc':False,'game_tested':False,'facade_direction':'-Y verified against door mesh','calibration_xy':xy,'calibration_z':zz,'calibrated_building_bounds_m':[list(lo),list(hi)],'calibrated_dimensions_m':list(hi-lo),'site_bounds_local_m':[list(low),list(high)],'models':report,'textures':texture_report,'entity_count':len(entities),'collision_models':sum(r['collision_triangles']>0 for r in report.values()),'collision_mode':'embedded YDR, no duplicate YBN','limitations':['Envelope calibrated only, depth and exterior details not surveyed.','World placement is surveyed but original golf terrain/collision/water remain. Do not install as replacement.','Opaque default shaders; glass and lighting not final.','No separate simplified LOD meshes yet.','Collision is derived from source geometry and not runtime tested.']}
+(build/'v08_site_report.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
+print('BADINH V08 WORLD PLACEMENT STAGING VERIFIED',flush=True)
