@@ -1,8 +1,8 @@
-version: 'BaDinh-V09-Encrypted-STAGING.{build}'
+version: 'BaDinh-V09-Seam-STAGING.{build}'
 image: Visual Studio 2022
 branches:
   only:
-    - hanoi-badinh-v09-encrypted
+    - hanoi-badinh-v09-seam
 skip_tags: true
 test: off
 build_script:
@@ -12,7 +12,7 @@ build_script:
       $root=(Get-Location).Path
       if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
       $enc=Join-Path $root 'DYZA16-BaDinh-V09-Encrypted-Input.bin'
-      if (!(Test-Path $enc)) {Write-Host 'Waiting for encrypted input; no export performed'; return}
+      if (!(Test-Path $enc)) {throw 'Existing V09 encrypted input missing'}
       if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
       if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c7ddca6ac7bd705f2c6a1eae4f32c47c9608f8aceee78337147ee14fc8615bb5') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
@@ -73,7 +73,11 @@ build_script:
         if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
         Write-Host 'Input authentication and SHA256 verified'
         Expand-Archive -LiteralPath $input -DestinationPath $src -Force
-        if (!(Test-Path (Join-Path $src 'native_rebuild.py'))) {throw 'Input script absent'}
+        if (!(Test-Path (Join-Path $src 'survey_collision_crosscheck.csv'))) {throw 'Survey data absent'}
+        if (@(Get-ChildItem (Join-Path $src 'collision_source') -Filter '*.npz' -File).Count -ne 18) {throw 'Expected 18 clipped collision source meshes'}
+        foreach ($script in @('seam_source.py','export_seam_native.py')) {
+          Copy-Item (Join-Path $root ('hanoi-badinh-v09/'+$script)) (Join-Path $src $script)
+        }
         Remove-Item $input -Force
         $tool=Join-Path $work 'tools'
         New-Item -ItemType Directory -Force $tool,(Join-Path $tool 'addons') | Out-Null
@@ -93,7 +97,8 @@ build_script:
       sys.path.insert(0,os.environ["BADINH_ADDONS"])
       bpy.ops.preferences.addon_enable(module="Sollumz")
       assert hasattr(bpy.types.Object,"sollum_type")
-      runpy.run_path(str(Path("native_rebuild.py").resolve()),run_name="__main__")
+      sys.path.insert(0,str(Path.cwd()))
+      runpy.run_path(str(Path("export_seam_native.py").resolve()),run_name="__main__")
       '@ | Set-Content (Join-Path $src 'launch.py') -Encoding UTF8
         $stdout=Join-Path $log 'native-stdout.log'
         $stderr=Join-Path $log 'native-stderr.log'
@@ -114,20 +119,27 @@ build_script:
           $env:BADINH_V09_KEY=$savedKey
           Remove-Variable savedKey
         }
-        $out=Join-Path $src 'native_ybn_STAGING'
+        $out=Join-Path $src 'native_seam_STAGING'
         if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
-        if (@(Get-ChildItem $out -Filter '*.ybn' -File).Count -eq 0) {throw 'No native YBN'}
+        if (@(Get-ChildItem $out -Filter '*.ydr' -File).Count -ne 48) {throw 'Expected 48 native retaining wall YDR'}
+        foreach ($n in @('bd9_seam_types.ytyp','bd9_seam_staging.ymap')) {
+          if (!(Test-Path (Join-Path $out $n))) {throw "Missing $n"}
+        }
+        $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
+        if ($report.status -ne 'STAGING_ONLY' -or $report.installable -or $report.files.Count -ne 48 -or $report.source.wall_triangles -ne 18288) {throw 'Seam verification gate failed'}
         $plain=Join-Path $work 'native.zip'
         Compress-Archive -Path (Join-Path $out '*') -DestinationPath $plain -Force
-        $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Native-STAGING.enc'
+        $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Seam-Native-STAGING.enc'
         & $python $crypt encrypt $plain $artifact
         if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
         Push-AppveyorArtifact $artifact
       } finally {
         if (@(Get-ChildItem $log -File).Count -gt 0) {
+          $partial=Join-Path $src 'native_seam_STAGING/partial_report.json'
+          if (Test-Path $partial) {Copy-Item $partial (Join-Path $log 'partial_report.json')}
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
-          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Diagnostics.enc'
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Seam-Diagnostics.enc'
           & $python $crypt encrypt $diag $diagEnc
           if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
         }
