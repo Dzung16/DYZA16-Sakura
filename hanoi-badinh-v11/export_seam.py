@@ -8,6 +8,7 @@ from Sollumz.sollumz_properties import SollumType,LODLevel
 from Sollumz.ydr.shader_materials import create_shader
 from Sollumz.ydr.ydrexport import export_ydr
 from Sollumz.ybn.ybnexport import export_ybn
+from szio.gta5 import CollisionFlags
 from Sollumz.ybn.collision_materials import create_collision_material_from_index
 from Sollumz.iecontext import ExportSettings,ExportContext,export_context_scope
 from szio.gta5 import (AssetTarget,AssetFormat,AssetVersion,AssetMapTypes,Archetype,ArchetypeType,ArchetypeAssetType,AssetMapData,Entity,EntityFlags,EntityLodLevel,EntityPriorityLevel,MapContentFlags,save_asset,try_load_asset)
@@ -83,11 +84,17 @@ for i,m in enumerate(r['models']):
     (out/'partial_report.json').write_text(json.dumps(models,indent=2));print('SEAM NATIVE VERIFIED',name,flush=True)
 bpy.context.view_layer.update()
 with export_context_scope(ExportContext('bd11_seam_col',settings)):
-    cb=export_ybn(world_bound);assert cb.is_valid();cb.save(out,target)
+    cb=export_ybn(world_bound);assert cb.is_valid()
+    for child in cb.main_asset.children:
+        child.composite_collision_type_flags=CollisionFlags(0x3e)
+        child.composite_collision_include_flags=CollisionFlags(0xffffffff)
+    cb.save(out,target)
 collision=try_load_asset(out/'bd11_seam_col.ybn');assert collision is not None
 assert len(collision.children)==48
 assert sum(len(c.geometry_primitives) for c in collision.children)==18288
-for c in collision.children:assert (c.composite_transform.transposed().translation-anchor).length<350
+for c in collision.children:
+    assert c.composite_collision_type_flags.value==0x3e and c.composite_collision_include_flags.value==0xffffffff
+    assert (c.composite_transform.transposed().translation-anchor).length<350
 save_asset(AssetMapTypes(name='bd9_seam_types',archetypes=archetypes),target,out,'bd9_seam_types')
 assert try_load_asset(out/'bd9_seam_types.ytyp') is not None
 low=Vector(tuple(min(p[k] for p in lows) for k in range(3)));high=Vector(tuple(max(p[k] for p in highs) for k in range(3)));pad=Vector((250,250,250))
