@@ -1,4 +1,4 @@
-version: 'BaDinh-V12-VisualFlag.{build}'
+version: 'BaDinh-V12-VisualFlag-Plants.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -11,10 +11,10 @@ build_script:
       $ProgressPreference='SilentlyContinue'
       $root=(Get-Location).Path
       if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
-      $enc=Join-Path $root 'DYZA16-BaDinh-V12-VisualFlag-Build-Input.enc'
-      if (!(Test-Path $enc)) {Write-Host 'V12 VISUAL FLAG INPUT MISSING: no native build performed'; return}
+      $enc=Join-Path $root 'DYZA16-BaDinh-V12-VisualFlag-Plants-Build-Input.enc'
+      if (!(Test-Path $enc)) {Write-Host 'V12 PLANTS INPUT MISSING: no native build performed'; return}
       if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
-      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3c7e611a0fd073559676d8a0da6dddfff4cbc697c08767d66413dddb96c5a857') {throw 'Encrypted input checksum mismatch'}
+      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fee9f5ae71f50c99366ae400966ed302d940553f6ae2e00257054fef26a6e93e') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
       New-Item -ItemType Directory -Force $work | Out-Null
       # Use the real interpreter, not the py.exe launcher.
@@ -55,7 +55,7 @@ build_script:
       data = Path(src).read_bytes()
       if mode == 'decrypt':
           result = AESGCM(key).decrypt(data[:12], data[12:], aad)
-          assert hashlib.sha256(result).hexdigest() == '9150ae6f3dd948fe0a1e38ef32bd27aeb8e59a85913de0772b171c16b1f7ba89'
+          assert hashlib.sha256(result).hexdigest() == '7ec01007e7beb7575c3cc26583a17b67541df66b9a55518cdc95988c7d05e557'
       elif mode == 'encrypt':
           nonce = os.urandom(12)
           result = nonce + AESGCM(key).encrypt(nonce, data, aad)
@@ -89,12 +89,24 @@ build_script:
         $env:BADINH_ADDONS=Join-Path $tool 'addons'
         $env:BLENDER_USER_SCRIPTS=$tool
         $env:CI='true'
+        $blpy=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+        if (!$blpy) {throw 'Blender Python missing'}
+        Run-Setup $blpy @('-m','ensurepip','--upgrade') 'plant-ensurepip'
+        Run-Setup $blpy @('-m','pip','install','--disable-pip-version-check','--no-warn-script-location','openskp==1.8.0') 'plant-openskp'
         $stdout=Join-Path $log 'native-stdout.log'
         $stderr=Join-Path $log 'native-stderr.log'
         # Never print private native output to public logs; don't expose key to Blender.
         $savedKey=$env:BADINH_V09_KEY
         Remove-Item Env:BADINH_V09_KEY
         try {
+          try {
+            Run-Setup $blpy @((Join-Path $src 'convert_sudai.py')) 'plant-convert'
+            Run-Setup $bl @('-b','--factory-startup','--python-exit-code','1','--python',(Join-Path $src 'prepare_sudai.py')) 'plant-source-preflight'
+            if (!(Test-Path (Join-Path $src 'plants/bd_sudai_01.npz'))) {throw 'Missing frangipani source geometry'}
+            Copy-Item (Join-Path $src 'plants/sudai_preflight.json') (Join-Path $log 'sudai_preflight.json')
+          } finally {
+            Get-ChildItem $work -File -Filter 'plant-*.log' | Copy-Item -Destination $log
+          }
           $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','build_native.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
           $handle=$p.Handle
           $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -111,7 +123,7 @@ build_script:
         $out=Join-Path $src 'native_v12'
         if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
         $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
-        if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 71 -or $report.site.entities -ne 95 -or $report.site.native_flag -ne 'prop_flagpole_2b') {throw 'V12 verification gate failed'}
+        if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 71 -or $report.site.entities -ne 95 -or $report.site.native_flag -ne 'prop_flagpole_2b' -or !$report.site.custom_plants.bd_vantue_01 -or !$report.site.custom_plants.bd_sudai_01) {throw 'V12 verification gate failed'}
         $savedKey=$env:BADINH_V09_KEY
         Remove-Item Env:BADINH_V09_KEY
         try {
