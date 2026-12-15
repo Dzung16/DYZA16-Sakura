@@ -1,4 +1,4 @@
-version: 'BaDinh-V12-Recover49.{build}'
+version: 'BaDinh-V12-MobilePhysics.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -35,34 +35,23 @@ build_script:
         $proc=Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $root -PassThru -NoNewWindow -RedirectStandardOutput $so -RedirectStandardError $se
         $handle=$proc.Handle
         $proc.WaitForExit()
+        if ($stage -like 'plant-*') {
+          if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {throw "$stage failed; see encrypted diagnostics"}
+          return
+        }
         if (Test-Path $so) {Get-Content $so | ForEach-Object {Write-Host $_}}
         if (Test-Path $se) {Get-Content $se | ForEach-Object {Write-Host $_}}
         if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {throw "$stage failed: exit $($proc.ExitCode)"}
       }
       Run-Setup $python @('--version') 'python-version'
       Run-Setup $python @('-m','pip','--version') 'pip-version'
-      Run-Setup $python @('-m','pip','install','--disable-pip-version-check','--no-warn-script-location','cryptography') 'pip-cryptography'
+      Run-Setup $python @('-m','pip','install','--disable-pip-version-check','--no-warn-script-location','cryptography','zstandard') 'pip-cryptography'
       Run-Setup $python @('-c','from cryptography.hazmat.primitives.ciphers.aead import AESGCM; k=AESGCM.generate_key(bit_length=256); a=AESGCM(k); n=bytes(12); assert a.decrypt(n,a.encrypt(n,b''test'',None),None)==b''test''; print(''AESGCM roundtrip OK'')') 'crypto-smoke-test'
       $crypt=Join-Path $work 'crypt.py'
       @'
       from pathlib import Path
       import base64, hashlib, os, sys
       from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-      from cryptography.hazmat.primitives import hashes, serialization
-      from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-      from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-      HEADER = b'BaDinh-review-v1\x00'
-
-
-      def seal(data, recipient):
-          ephemeral = X25519PrivateKey.generate()
-          sender = ephemeral.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-          shared = ephemeral.exchange(X25519PublicKey.from_public_bytes(recipient))
-          salt = os.urandom(32)
-          nonce = os.urandom(12)
-          key = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=HEADER).derive(shared)
-          prefix = HEADER + sender + salt + nonce
-          return prefix + AESGCM(key).encrypt(nonce, data, prefix)
       mode, src, dst = sys.argv[1:]
       key = base64.b64decode(os.environ['BADINH_V09_KEY'], validate=True)
       assert len(key) == 32
@@ -71,11 +60,6 @@ build_script:
       if mode == 'decrypt':
           result = AESGCM(key).decrypt(data[:12], data[12:], aad)
           assert hashlib.sha256(result).hexdigest() == '7ec01007e7beb7575c3cc26583a17b67541df66b9a55518cdc95988c7d05e557'
-      elif mode in ('review', 'review-historical'):
-          if mode == 'review-historical':
-              assert hashlib.sha256(data).hexdigest() == '4eb8feb4b0dd3303a7ef79c61630c9a526b306c5c1fc0177ca21536c296b8bc5'
-              data = AESGCM(key).decrypt(data[:12], data[12:], aad)
-          result = seal(data, base64.b64decode('a+OVUwGw+707bKRM8povI/CITu2a9fDU3oPyI3cOK18=', validate=True))
       elif mode == 'encrypt':
           nonce = os.urandom(12)
           result = nonce + AESGCM(key).encrypt(nonce, data, aad)
@@ -92,17 +76,136 @@ build_script:
         & $python $crypt decrypt $enc $input
         if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
         Write-Host 'Input authentication and SHA256 verified'
-        # Private review of exact build geometry, scripts and prior diagnostics.
-        function Publish-PrivateReview([string]$mode,[string]$source,[string]$name) {
-          $sealed=Join-Path $work ($name+'.sealed')
-          & $python $crypt $mode $source $sealed
-          if ($LASTEXITCODE -ne 0) {throw 'Private review encryption failed'}
-          Push-AppveyorArtifact $sealed
+        Expand-Archive -LiteralPath $input -DestinationPath $src -Force
+        if (!(Test-Path (Join-Path $src 'build_native.py'))) {throw 'V12 native script absent'}
+        if (!(Test-Path (Join-Path $src 'pack_dlc.py'))) {throw 'V12 DLC packer absent'}
+        Run-Setup $python @((Join-Path $src 'verify_input.py')) 'verify-v12-input'
+        Copy-Item (Join-Path $root 'v12_resume/patch_native.py') (Join-Path $src 'patch_native.py')
+        Run-Setup $python @((Join-Path $src 'patch_native.py')) 'stage-patch'
+        Remove-Item $input -Force
+        $tool=Join-Path $work 'tools'
+        New-Item -ItemType Directory -Force $tool,(Join-Path $tool 'addons') | Out-Null
+        $blzip=Join-Path $tool 'blender.zip'
+        Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
+        Expand-Archive $blzip -DestinationPath (Join-Path $tool 'blender') -Force
+        $bl=(Get-ChildItem (Join-Path $tool 'blender') -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+        if (!$bl) {throw 'Blender not found'}
+        $git=(Get-Command git.exe).Source
+        Run-Setup $git @('clone','--quiet','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $tool 'addons/Sollumz')) 'git-sollumz'
+        $env:BADINH_ADDONS=Join-Path $tool 'addons'
+        $env:BLENDER_USER_SCRIPTS=$tool
+        $env:CI='true'
+        $blpy=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
+        if (!$blpy) {throw 'Blender Python missing'}
+        Run-Setup $blpy @('-m','ensurepip','--upgrade') 'plant-ensurepip'
+        $skpDeps=Join-Path $work 'skp-deps'
+        # Never replace Blender's shipped NumPy. openskp needs NumPy >=2.2.6.
+        Run-Setup $blpy @('-m','pip','install','--ignore-installed','--target',$skpDeps,'--disable-pip-version-check','--no-warn-script-location','openskp==1.8.0') 'plant-openskp-isolated'
+        Run-Setup $blpy @('-c','import numpy; assert numpy.__version__ == ''1.26.4'', numpy.__version__; print(numpy.__version__)') 'blender-numpy-check'
+        $env:OMP_NUM_THREADS='2'
+        $env:OPENBLAS_NUM_THREADS='1'
+        $env:MKL_NUM_THREADS='1'
+        $stdout=Join-Path $log 'native-stdout.log'
+        $stderr=Join-Path $log 'native-stderr.log'
+        # Never print private native output to public logs; don't expose key to Blender.
+        $savedKey=$env:BADINH_V09_KEY
+        Remove-Item Env:BADINH_V09_KEY
+        try {
+          try {
+            $previousPythonPath=$env:PYTHONPATH
+            try {
+              $env:PYTHONPATH=$skpDeps
+              Run-Setup $blpy @((Join-Path $src 'convert_sudai.py')) 'plant-convert'
+            } finally {
+              if ($previousPythonPath) {$env:PYTHONPATH=$previousPythonPath} else {Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue}
+            }
+            Run-Setup $bl @('-b','--factory-startup','--python-exit-code','1','--python',(Join-Path $src 'prepare_sudai.py')) 'plant-source-preflight'
+            if (!(Test-Path (Join-Path $src 'plants/bd_sudai_01.npz'))) {throw 'Missing frangipani source geometry'}
+            Copy-Item (Join-Path $src 'plants/sudai_preflight.json') (Join-Path $log 'sudai_preflight.json')
+          } finally {
+            Get-ChildItem $work -File -Filter 'plant-*.log' | Copy-Item -Destination $log
+          }
+          function Run-NativeStage([string]$stage,[string]$batch) {
+            $env:BD12_STAGE=$stage
+            if ($batch -ne '') {$env:BD12_BATCH=$batch} else {Remove-Item Env:BD12_BATCH -ErrorAction SilentlyContinue}
+            $label=$stage
+            if ($batch -ne '') {$label=$stage+'-'+$batch}
+            $so=Join-Path $log ($label+'-stdout.log')
+            $se=Join-Path $log ($label+'-stderr.log')
+            Write-Host "START $label"
+            $crash=Join-Path $env:TEMP 'blender.crash.txt'
+            Remove-Item $crash -Force -ErrorAction SilentlyContinue
+            $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','-t','2','--python-exit-code','1','--python','build_native.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $so -RedirectStandardError $se
+            $handle=$p.Handle
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            try {
+              while (!$p.WaitForExit(10000)) {
+                $tail=@(Get-Content $se -Tail 30 -ErrorAction SilentlyContinue)+@(Get-Content $so -Tail 30 -ErrorAction SilentlyContinue)
+                if ((Test-Path $crash) -or (($tail -join ' ') -match 'EXCEPTION_ACCESS_VIOLATION|Fatal Python error|EXCEPTION_ILLEGAL_INSTRUCTION')) {
+                  throw "$label native crash detected; encrypted diagnostics"
+                }
+                $progress=@(Get-Content $so -ErrorAction SilentlyContinue | Where-Object {$_ -match '^(GROUND|STOCK LOD|STOCK YBN|ARCHITECTURE|CUSTOM PLANT|STAGE) VERIFIED'})
+                $p.Refresh()
+                Write-Host ("{0}: {1:N0}s, verified markers={2}, RSS={3:N0}MB" -f $label,$clock.Elapsed.TotalSeconds,$progress.Count,($p.WorkingSet64/1MB))
+                if ($clock.Elapsed.TotalMinutes -gt 12) {throw "$label timed out"}
+              }
+              $p.WaitForExit()
+              if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw "$label failed; encrypted diagnostics"}
+              Write-Host "VERIFIED $label"
+            } finally {
+              if (!$p.HasExited) {$p.Kill();$p.WaitForExit()}
+              if (Test-Path $crash) {Copy-Item $crash (Join-Path $log ($label+'-blender.crash.txt')) -Force}
+            }
+          }
+          Run-NativeStage 'collision' ''
+          Run-NativeStage 'lod' ''
+          foreach ($batch in 0..4) {Run-NativeStage 'ground' ([string]$batch)}
+          Run-NativeStage 'site' ''
+          Remove-Item Env:BD12_STAGE -ErrorAction SilentlyContinue
+        } finally {
+          $env:BADINH_V09_KEY=$savedKey
+          Remove-Variable savedKey
         }
-        Publish-PrivateReview 'review' $input 'BaDinh-V12-Source'
-        $prior=Join-Path $work 'build49.enc'
-        Invoke-WebRequest -TimeoutSec 150 -Uri 'https://ci.appveyor.com/api/buildjobs/g5np7nyqx323jdt5/artifacts/DYZA16-BaDinh-V12-Diagnostics.enc' -OutFile $prior
-        Publish-PrivateReview 'review-historical' $prior 'BaDinh-V12-Build49-Diagnostics'
+        $out=Join-Path $src 'native_v12'
+        if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
+        foreach ($batch in 0..4) {if (!(Test-Path (Join-Path $src ('ground_batch_'+$batch+'.json')))) {throw 'Missing verified ground batch'}}
+        $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
+        if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 71 -or $report.site.entities -ne 95 -or $report.site.native_flag -ne 'prop_flagpole_2b' -or !$report.site.custom_plants.bd_vantue_01 -or !$report.site.custom_plants.bd_sudai_01) {throw 'V12 verification gate failed'}
+        $savedKey=$env:BADINH_V09_KEY
+        Remove-Item Env:BADINH_V09_KEY
+        try {
+          $p=Start-Process -FilePath $python -ArgumentList @('"' + (Join-Path $src 'pack_dlc.py') + '"') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $log 'pack-stdout.log') -RedirectStandardError (Join-Path $log 'pack-stderr.log')
+          $handle=$p.Handle
+          $p.WaitForExit()
+          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw 'DLC packaging failed; encrypted logs only'}
+        } finally {
+          $env:BADINH_V09_KEY=$savedKey
+          Remove-Variable savedKey
+        }
+        $plain=Join-Path $src 'DYZA16-BaDinh-V12-Single-DLC-TEST.zip'
+        if (!(Test-Path $plain)) {throw 'No final DLC ZIP'}
+        $artifact=Join-Path $root 'DYZA16-BaDinh-V12-Single-DLC-TEST.enc'
+        & $python $crypt encrypt $plain $artifact
+        if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
+        Push-AppveyorArtifact $artifact
+        Write-Host 'V12 DLC packed and verified offline; runtime not tested'
       } finally {
+        if (@(Get-ChildItem $log -File).Count -gt 0) {
+          if (!(Test-Path (Join-Path $root 'DYZA16-BaDinh-V12-Single-DLC-TEST.enc'))) {
+            foreach ($stage in @('native_v12','collision_rebuild/native_ybn_STAGING')) {
+              $partialDir=Join-Path $src $stage
+              if ((Test-Path $partialDir) -and @(Get-ChildItem $partialDir -File).Count -gt 0) {
+                $name=($stage -replace '/', '_')+'-partial.zip'
+                Compress-Archive -Path (Join-Path $partialDir '*') -DestinationPath (Join-Path $log $name) -Force
+              }
+            }
+          }
+          Get-ChildItem $src -File -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^(ground_batch_[0-4]|collision_stage|lod_stage)\.json$'} | Copy-Item -Destination $log -Force
+          $diag=Join-Path $work 'diag.zip'
+          Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
+          & $python $crypt encrypt $diag $diagEnc
+          if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
+        }
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
       }

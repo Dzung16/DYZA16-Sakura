@@ -26,6 +26,42 @@ assert ps.count("        layer=ob.data.uv_layers.new(name='UVMap 0');ca=ob.data.
 ps=ps.replace("        layer=ob.data.uv_layers.new(name='UVMap 0');ca=ob.data.color_attributes.new(name='Color 1',type='BYTE_COLOR',domain='CORNER')\n        for poly in ob.data.polygons:\n            for li in poly.loop_indices:layer.data[li].uv=tuple(uv[ob.data.loops[li].vertex_index])\n        for c in ca.data:c.color=(1.,1.,1.,1.)","        fill_corner_attributes(ob.data,uv)")
 assert ps.count("def export_plants(P,OUT,T,settings,col,material,mesh,load):")==1
 ps=ps.replace("def export_plants(P,OUT,T,settings,col,material,mesh,load):","def export_plants(P,OUT,T,settings,col,material,mesh,load,fill_corner_attributes):")
+# Link both standalone YBNs to the HD site and verify the serialized hashes.
+rep("content_flags=MapContentFlags.HAS_ENTITIES_HD,entities_extents=",
+    "content_flags=MapContentFlags.HAS_ENTITIES_HD | MapContentFlags.HAS_PHYSICS,"
+    "physics_dictionaries=['bd12_ground_col','bd12_arch_col'],entities_extents=")
+rep(" for a,b in zip(mm.entities,ents):",
+    " assert mm.content_flags & MapContentFlags.HAS_PHYSICS\n"
+    " assert {hashkey(d) for d in mm.physics_dictionaries} == {hashkey('bd12_ground_col'),hashkey('bd12_arch_col')}\n"
+    " for a,b in zip(mm.entities,ents):")
+
+# The input archive is authenticated before this patch runs. Keep the mobile
+# streams byte-identical. The packing interpreter can decode both codecs.
+rep("  raw=(OUT/r['file']).read_bytes();assert raw[:4]==b'RSC7' and zlib.decompress(raw[16:],-15)",
+    "  raw=(OUT/r['file']).read_bytes()\n"
+    "  assert raw[:4] == b'RSC7'\n"
+    "  if raw[16:20] == bytes.fromhex('28b52ffd'):\n"
+    "   assert r['file'].endswith('.ymap') and raw == (P/'ymap'/r['file']).read_bytes()\n"
+    "  else:\n"
+    "   assert zlib.decompress(raw[16:],-15)")
+packer = p / 'pack_dlc.py'
+code = packer.read_text(encoding='utf-8')
+check = "assert zlib.decompress(v[16:],-15)"
+assert code.count(check) == 1
+decoder = """
+import zstandard
+
+def verify_payload(blob):
+    payload = blob[16:]
+    if payload.startswith(bytes.fromhex('28b52ffd')):
+        return zstandard.ZstdDecompressor().decompress(payload, max_output_size=128*1024*1024)
+    return zlib.decompress(payload, -15)
+
+"""
+code = code.replace('def build(tree):', decoder + 'def build(tree):')
+code = code.replace(check, "assert verify_payload(v)")
+ast.parse(code)
+packer.write_text(code, encoding='utf-8')
 ast.parse(ps);ast.parse(s);plant.write_text(ps,encoding='utf-8')
 ast.parse(s);f.write_text(s,encoding='utf-8')
 print('V12 stage patch syntax verified')
