@@ -3,7 +3,7 @@ import bpy, os, sys, json, math, hashlib, struct, zlib, zipfile
 from pathlib import Path
 import numpy as np
 from mathutils import Matrix, Vector, Quaternion
-root=Path(__file__).resolve().parent; build=root/'build'; out=build/'native_v11_site'; out.mkdir(exist_ok=True)
+root=Path(__file__).resolve().parent; sys.path.insert(0,str(root)); build=root/'build'; out=build/'native_v11_site'; out.mkdir(exist_ok=True)
 tex=build/'dds_v11';tex.mkdir(exist_ok=True)
 bpy.ops.wm.open_mainfile(filepath=str(build/'BaDinh-V04-Layout.blend'))
 sys.path.insert(0,os.environ['BADINH_ADDONS'])
@@ -12,6 +12,7 @@ from Sollumz.sollumz_properties import SollumType, LODLevel
 from Sollumz.ydr.shader_materials import create_shader
 from Sollumz.ydr.ydrexport import export_ydr
 from Sollumz.ybn.ybnexport import export_ybn
+from szio.gta5 import CollisionFlags
 from Sollumz.ybn.collision_materials import create_collision_material_from_index
 from Sollumz.iecontext import ExportSettings, ExportContext, export_context_scope
 from szio.gta5 import (AssetTarget,AssetFormat,AssetVersion,AssetMapTypes,Archetype,ArchetypeType,ArchetypeAssetType,AssetMapData,Entity,EntityFlags,EntityLodLevel,EntityPriorityLevel,MapContentFlags,save_asset,try_load_asset)
@@ -302,6 +303,9 @@ for i,(name,objects) in enumerate(sorted(groups.items())):
 bpy.context.view_layer.update()
 with export_context_scope(ExportContext('bd11_site_col',settings)):
     collision_bundle=export_ybn(world_bound);assert collision_bundle.is_valid()
+    for child in collision_bundle.main_asset.children:
+        child.composite_collision_type_flags=CollisionFlags(0x3e)
+        child.composite_collision_include_flags=CollisionFlags(0xffffffff)
     collision_bundle.save(out,targets)
 collision_asset=try_load_asset(out/'bd11_site_col.ybn')
 assert collision_asset is not None
@@ -310,6 +314,7 @@ actual=sum(len(c.geometry_primitives) for c in collision_asset.children)
 assert actual==expected,(actual,expected)
 assert len(collision_asset.children)==sum(m['collision_triangles']>0 for m in report.values())
 for child in collision_asset.children:
+    assert child.composite_collision_type_flags.value==0x3e and child.composite_collision_include_flags.value==0xffffffff
     transform=child.composite_transform.transposed()
     p=transform.translation
     assert (p-site_anchor).length<350,(tuple(p),tuple(site_anchor))
