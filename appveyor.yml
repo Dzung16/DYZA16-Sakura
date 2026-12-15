@@ -1,4 +1,4 @@
-version: 'BaDinh-V09-Encrypted-STAGING.{build}'
+version: 'BaDinh-V09-Visual-STAGING.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -11,10 +11,10 @@ build_script:
       $ProgressPreference='SilentlyContinue'
       $root=(Get-Location).Path
       if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
-      $enc=Join-Path $root 'DYZA16-BaDinh-V09-Encrypted-Input.bin'
-      if (!(Test-Path $enc)) {Write-Host 'Waiting for encrypted input; no export performed'; return}
+      $enc=Join-Path $root 'DYZA16-BaDinh-V09-Visual-Encrypted-Input.bin'
+      if (!(Test-Path $enc)) {Write-Host 'Waiting for NEW visual encrypted input; no export performed'; return}
       if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
-      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c7ddca6ac7bd705f2c6a1eae4f32c47c9608f8aceee78337147ee14fc8615bb5') {throw 'Encrypted input checksum mismatch'}
+      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne '850524dd43c76fc54764f58aec9c0f40be3e6545c01f9f462fd92260e705aec5') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
       New-Item -ItemType Directory -Force $work | Out-Null
       # Use the real interpreter, not the py.exe launcher.
@@ -55,7 +55,7 @@ build_script:
       data = Path(src).read_bytes()
       if mode == 'decrypt':
           result = AESGCM(key).decrypt(data[:12], data[12:], aad)
-          assert hashlib.sha256(result).hexdigest() == '975f88b0fb56055436b58f57721f2772bc23aaec0cdd90198a2bd6d8ff2d2af1'
+          assert hashlib.sha256(result).hexdigest() == '1fc9dffcff84ec2e8f41e10ce73c2b53d91fb0995658a25763de8f101a2015d2'
       elif mode == 'encrypt':
           nonce = os.urandom(12)
           result = nonce + AESGCM(key).encrypt(nonce, data, aad)
@@ -73,7 +73,7 @@ build_script:
         if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
         Write-Host 'Input authentication and SHA256 verified'
         Expand-Archive -LiteralPath $input -DestinationPath $src -Force
-        if (!(Test-Path (Join-Path $src 'native_rebuild.py'))) {throw 'Input script absent'}
+        if (!(Test-Path (Join-Path $src 'native_rebuild_visual_all.py'))) {throw 'Input script absent'}
         Remove-Item $input -Force
         $tool=Join-Path $work 'tools'
         New-Item -ItemType Directory -Force $tool,(Join-Path $tool 'addons') | Out-Null
@@ -93,7 +93,7 @@ build_script:
       sys.path.insert(0,os.environ["BADINH_ADDONS"])
       bpy.ops.preferences.addon_enable(module="Sollumz")
       assert hasattr(bpy.types.Object,"sollum_type")
-      runpy.run_path(str(Path("native_rebuild.py").resolve()),run_name="__main__")
+      runpy.run_path(str(Path("native_rebuild_visual_all.py").resolve()),run_name="__main__")
       '@ | Set-Content (Join-Path $src 'launch.py') -Encoding UTF8
         $stdout=Join-Path $log 'native-stdout.log'
         $stderr=Join-Path $log 'native-stderr.log'
@@ -114,20 +114,25 @@ build_script:
           $env:BADINH_V09_KEY=$savedKey
           Remove-Variable savedKey
         }
-        $out=Join-Path $src 'native_ybn_STAGING'
+        $out=Join-Path $src 'native_visual_STAGING'
         if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
-        if (@(Get-ChildItem $out -Filter '*.ybn' -File).Count -eq 0) {throw 'No native YBN'}
+        if (@(Get-ChildItem $out -Filter '*.ydr' -File).Count -ne 30) {throw 'Expected 30 verified native YDR'}
+        if (@(Get-ChildItem $out -Filter '*.ydd' -File).Count -ne 6) {throw 'Expected 6 verified native YDD'}
+        $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
+        if ($report.status -ne 'STAGING_ONLY' -or $report.installable -or $report.files.Count -ne 36) {throw 'Visual verification gate failed'}
         $plain=Join-Path $work 'native.zip'
         Compress-Archive -Path (Join-Path $out '*') -DestinationPath $plain -Force
-        $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Native-STAGING.enc'
+        $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Visual-Native-STAGING.enc'
         & $python $crypt encrypt $plain $artifact
         if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
         Push-AppveyorArtifact $artifact
       } finally {
         if (@(Get-ChildItem $log -File).Count -gt 0) {
+          $partial=Join-Path $src 'native_visual_STAGING/partial_report.json'
+          if (Test-Path $partial) {Copy-Item $partial (Join-Path $log 'partial_report.json')}
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
-          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Diagnostics.enc'
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Visual-Diagnostics.enc'
           & $python $crypt encrypt $diag $diagEnc
           if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
         }
