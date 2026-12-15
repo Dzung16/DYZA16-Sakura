@@ -1,4 +1,4 @@
-version: 'BaDinh-V12-VisualFlag-Plants.{build}'
+version: 'BaDinh-V12-IsolatedStages.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -76,6 +76,8 @@ build_script:
         if (!(Test-Path (Join-Path $src 'build_native.py'))) {throw 'V12 native script absent'}
         if (!(Test-Path (Join-Path $src 'pack_dlc.py'))) {throw 'V12 DLC packer absent'}
         Run-Setup $python @((Join-Path $src 'verify_input.py')) 'verify-v12-input'
+        Copy-Item (Join-Path $root 'v12_resume/patch_native.py') (Join-Path $src 'patch_native.py')
+        Run-Setup $python @((Join-Path $src 'patch_native.py')) 'stage-patch'
         Remove-Item $input -Force
         $tool=Join-Path $work 'tools'
         New-Item -ItemType Directory -Force $tool,(Join-Path $tool 'addons') | Out-Null
@@ -92,7 +94,13 @@ build_script:
         $blpy=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
         if (!$blpy) {throw 'Blender Python missing'}
         Run-Setup $blpy @('-m','ensurepip','--upgrade') 'plant-ensurepip'
-        Run-Setup $blpy @('-m','pip','install','--disable-pip-version-check','--no-warn-script-location','openskp==1.8.0') 'plant-openskp'
+        $skpDeps=Join-Path $work 'skp-deps'
+        # Never replace Blender's shipped NumPy. openskp needs NumPy >=2.2.6.
+        Run-Setup $blpy @('-m','pip','install','--ignore-installed','--target',$skpDeps,'--disable-pip-version-check','--no-warn-script-location','openskp==1.8.0') 'plant-openskp-isolated'
+        Run-Setup $blpy @('-c','import numpy; assert numpy.__version__ == ''1.26.4'', numpy.__version__; print(numpy.__version__)') 'blender-numpy-check'
+        $env:OMP_NUM_THREADS='2'
+        $env:OPENBLAS_NUM_THREADS='1'
+        $env:MKL_NUM_THREADS='1'
         $stdout=Join-Path $log 'native-stdout.log'
         $stderr=Join-Path $log 'native-stderr.log'
         # Never print private native output to public logs; don't expose key to Blender.
@@ -100,28 +108,63 @@ build_script:
         Remove-Item Env:BADINH_V09_KEY
         try {
           try {
-            Run-Setup $blpy @((Join-Path $src 'convert_sudai.py')) 'plant-convert'
+            $previousPythonPath=$env:PYTHONPATH
+            try {
+              $env:PYTHONPATH=$skpDeps
+              Run-Setup $blpy @((Join-Path $src 'convert_sudai.py')) 'plant-convert'
+            } finally {
+              if ($previousPythonPath) {$env:PYTHONPATH=$previousPythonPath} else {Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue}
+            }
             Run-Setup $bl @('-b','--factory-startup','--python-exit-code','1','--python',(Join-Path $src 'prepare_sudai.py')) 'plant-source-preflight'
             if (!(Test-Path (Join-Path $src 'plants/bd_sudai_01.npz'))) {throw 'Missing frangipani source geometry'}
             Copy-Item (Join-Path $src 'plants/sudai_preflight.json') (Join-Path $log 'sudai_preflight.json')
           } finally {
             Get-ChildItem $work -File -Filter 'plant-*.log' | Copy-Item -Destination $log
           }
-          $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','build_native.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-          $handle=$p.Handle
-          $clock=[Diagnostics.Stopwatch]::StartNew()
-          while (!$p.WaitForExit(15000)) {
-            Write-Host ("Native rebuild running: {0:N0}s" -f $clock.Elapsed.TotalSeconds)
-            if ($clock.Elapsed.TotalMinutes -gt 30) {$p.Kill();$p.WaitForExit();throw 'Native rebuild timed out'}
+          function Run-NativeStage([string]$stage,[string]$batch) {
+            $env:BD12_STAGE=$stage
+            if ($batch -ne '') {$env:BD12_BATCH=$batch} else {Remove-Item Env:BD12_BATCH -ErrorAction SilentlyContinue}
+            $label=$stage
+            if ($batch -ne '') {$label=$stage+'-'+$batch}
+            $so=Join-Path $log ($label+'-stdout.log')
+            $se=Join-Path $log ($label+'-stderr.log')
+            Write-Host "START $label"
+            $crash=Join-Path $env:TEMP 'blender.crash.txt'
+            Remove-Item $crash -Force -ErrorAction SilentlyContinue
+            $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','-t','2','--python-exit-code','1','--python','build_native.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $so -RedirectStandardError $se
+            $handle=$p.Handle
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            try {
+              while (!$p.WaitForExit(10000)) {
+                $tail=@(Get-Content $se -Tail 30 -ErrorAction SilentlyContinue)
+                if (($tail -join ' ') -match 'EXCEPTION_ACCESS_VIOLATION|Fatal Python error|EXCEPTION_ILLEGAL_INSTRUCTION') {
+                  throw "$label native crash detected; encrypted diagnostics"
+                }
+                $progress=@(Get-Content $so -ErrorAction SilentlyContinue | Where-Object {$_ -match '^(GROUND|STOCK LOD|STOCK YBN|ARCHITECTURE|CUSTOM PLANT|STAGE) VERIFIED'})
+                $p.Refresh()
+                Write-Host ("{0}: {1:N0}s, verified markers={2}, RSS={3:N0}MB" -f $label,$clock.Elapsed.TotalSeconds,$progress.Count,($p.WorkingSet64/1MB))
+                if ($clock.Elapsed.TotalMinutes -gt 12) {throw "$label timed out"}
+              }
+              $p.WaitForExit()
+              if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw "$label failed; encrypted diagnostics"}
+              Write-Host "VERIFIED $label"
+            } finally {
+              if (!$p.HasExited) {$p.Kill();$p.WaitForExit()}
+              if (Test-Path $crash) {Copy-Item $crash (Join-Path $log ($label+'-blender.crash.txt')) -Force}
+            }
           }
-          $p.WaitForExit()
-          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw 'Native export failed; encrypted logs only'}
+          Run-NativeStage 'collision' ''
+          Run-NativeStage 'lod' ''
+          foreach ($batch in 0..4) {Run-NativeStage 'ground' ([string]$batch)}
+          Run-NativeStage 'site' ''
+          Remove-Item Env:BD12_STAGE -ErrorAction SilentlyContinue
         } finally {
           $env:BADINH_V09_KEY=$savedKey
           Remove-Variable savedKey
         }
         $out=Join-Path $src 'native_v12'
         if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
+        foreach ($batch in 0..4) {if (!(Test-Path (Join-Path $src ('ground_batch_'+$batch+'.json')))) {throw 'Missing verified ground batch'}}
         $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
         if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 71 -or $report.site.entities -ne 95 -or $report.site.native_flag -ne 'prop_flagpole_2b' -or !$report.site.custom_plants.bd_vantue_01 -or !$report.site.custom_plants.bd_sudai_01) {throw 'V12 verification gate failed'}
         $savedKey=$env:BADINH_V09_KEY
@@ -153,6 +196,15 @@ build_script:
               }
             }
           }
+          Get-ChildItem $src -File -ErrorAction SilentlyContinue | Where-Object {$_.Name -match '^(ground_batch_[0-4]|collision_stage|lod_stage)\.json
+          Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
+          & $python $crypt encrypt $diag $diagEnc
+          if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
+        }
+        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+      }
+} | Copy-Item -Destination $log -Force
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
           $diagEnc=Join-Path $root 'DYZA16-BaDinh-V12-Diagnostics.enc'
