@@ -1,4 +1,4 @@
-version: 'BaDinh-V12-Regrade.{build}'
+version: 'BaDinh-V12-VisualFlag.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -11,10 +11,10 @@ build_script:
       $ProgressPreference='SilentlyContinue'
       $root=(Get-Location).Path
       if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
-      $enc=Join-Path $root 'DYZA16-BaDinh-V12-Build-Input.enc'
-      if (!(Test-Path $enc)) {Write-Host 'V12 INPUT MISSING: no native build performed'; return}
+      $enc=Join-Path $root 'DYZA16-BaDinh-V12-VisualFlag-Build-Input.enc'
+      if (!(Test-Path $enc)) {Write-Host 'V12 VISUAL FLAG INPUT MISSING: no native build performed'; return}
       if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
-      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6d7c6af9b02003acee4d138cf83c0dce1cb5666103f9b3df9d8cd4aff800f9d7') {throw 'Encrypted input checksum mismatch'}
+      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne '3c7e611a0fd073559676d8a0da6dddfff4cbc697c08767d66413dddb96c5a857') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
       New-Item -ItemType Directory -Force $work | Out-Null
       # Use the real interpreter, not the py.exe launcher.
@@ -55,7 +55,7 @@ build_script:
       data = Path(src).read_bytes()
       if mode == 'decrypt':
           result = AESGCM(key).decrypt(data[:12], data[12:], aad)
-          assert hashlib.sha256(result).hexdigest() == '133389301eb6fe4c15625aef8f89ec1972bedbdaf37784ab4d4b9d48b0295e9f'
+          assert hashlib.sha256(result).hexdigest() == '9150ae6f3dd948fe0a1e38ef32bd27aeb8e59a85913de0772b171c16b1f7ba89'
       elif mode == 'encrypt':
           nonce = os.urandom(12)
           result = nonce + AESGCM(key).encrypt(nonce, data, aad)
@@ -111,7 +111,7 @@ build_script:
         $out=Join-Path $src 'native_v12'
         if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
         $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
-        if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 51 -or $report.site.entities -ne 73) {throw 'V12 verification gate failed'}
+        if ($report.status -ne 'V12_NATIVE_CANDIDATE' -or $report.site.ground_triangles -ne 37976 -or $report.site.ground_modules.Count -ne 19 -or $report.site.trees -ne 71 -or $report.site.entities -ne 95 -or $report.site.native_flag -ne 'prop_flagpole_2b') {throw 'V12 verification gate failed'}
         $savedKey=$env:BADINH_V09_KEY
         Remove-Item Env:BADINH_V09_KEY
         try {
