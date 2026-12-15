@@ -1,4 +1,4 @@
-version: 'BaDinh-Native-V0.5.{build}'
+version: 'BaDinh-Native-V0.5.1.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -71,9 +71,13 @@ build_script:
       Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','export_native_v05.py') $src 'native-v05'
       $n=Get-Content (Join-Path $build 'v05_native_report.json') -Raw | ConvertFrom-Json
       if (!$n.native_roundtrip -or $n.collision_models -le 0 -or $n.entity_count -le 0 -or $n.installable_dlc) {throw 'Native staging verification failed'}
+      foreach ($model in $n.models.PSObject.Properties) {
+        $m=$model.Value
+        if ($m.collision_triangles -gt 0 -and ($m.native_collision_vertices -le 0 -or $m.native_collision_primitives -ne $m.collision_triangles)) {throw "Collision roundtrip mismatch: $($model.Name)"}
+      }
       $files=@((Join-Path $build 'native_v05'),(Join-Path $build 'v05_native_report.json'),(Join-Path $build 'BaDinh-V05-Calibrated.blend'))
-      Compress-Archive -Path $files -DestinationPath (Join-Path $build 'DYZA16-BaDinh-V05-Native-STAGING.zip') -Force
-      Push-AppveyorArtifact (Join-Path $build 'DYZA16-BaDinh-V05-Native-STAGING.zip')
+      Compress-Archive -Path $files -DestinationPath (Join-Path $build 'DYZA16-BaDinh-V051-Native-STAGING.zip') -Force
+      Push-AppveyorArtifact (Join-Path $build 'DYZA16-BaDinh-V051-Native-STAGING.zip')
 on_failure:
   - ps: |
       $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'hanoi-badinh/build'
