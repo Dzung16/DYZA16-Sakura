@@ -328,14 +328,15 @@ name='bd8_site_staging'
 save_asset(AssetMapData(name=name,content_flags=MapContentFlags.HAS_ENTITIES_HD,entities_extents=(low,high),streaming_extents=(low-pad,high+pad),entities=entities),targets,out,name)
 mp=out/(name+'.ymap');loaded=try_load_asset(mp)
 assert isinstance(loaded,AssetMapData) and len(loaded.entities)==len(entities)
-for actual,expected in zip(loaded.entities,entities):
-    assert (Vector(actual.position)-Vector(expected.position)).length<.02
-    assert abs(Quaternion(actual.rotation).dot(Quaternion(expected.rotation)))>.9999
+for actual_entity,expected_entity in zip(loaded.entities,entities):
+    assert (Vector(actual_entity.position)-Vector(expected_entity.position)).length<.02
+    assert abs(Quaternion(actual_entity.rotation).dot(Quaternion(expected_entity.rotation)))>.9999
 for f in out.glob('*'):
     if f.suffix in ('.ydr','.ytyp','.ymap','.ybn'):
         data=f.read_bytes();assert data[:4]==b'RSC7'
         d=zlib.decompressobj(-15);d.decompress(data[16:]);d.flush();assert d.eof and not d.unused_data,f
 info={'native_roundtrip':True,'collision_hierarchy':'COMPOSITE > EMPTY BVH > POLY_TRIANGLE mesh','world_placement_verified':True,'placement_scope':'offline native roundtrip only','site_anchor_xyz':list(site_anchor),'site_rotation_deg':140.5,'original_collision_cleared':False,'installable_dlc':False,'game_tested':False,'facade_direction':'-Y verified against door mesh','calibration_xy':xy,'calibration_z':zz,'calibrated_building_bounds_m':[list(lo),list(hi)],'calibrated_dimensions_m':list(hi-lo),'site_bounds_local_m':[list(low),list(high)],'models':report,'textures':texture_report,'entity_count':len(entities),'collision_models':sum(r['collision_triangles']>0 for r in report.values()),'collision_mode':'separate world YBN','standalone_collision_triangles':actual,'limitations':['Envelope calibrated only, depth and exterior details not surveyed.','World placement is surveyed but original golf terrain/collision/water remain. Do not install as replacement.','Original image textures where usable; generated metre-scaled surfaces otherwise. Opaque default shaders; glass and lighting not final.','No separate simplified LOD meshes yet.','Collision is derived from source geometry and not runtime tested.']}
-(build/'v08_site_report.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
+assert isinstance(actual,int) and actual>0
 assert all(min(t['size'])>=128 for t in texture_report.values())
+(build/'v08_site_report.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
 print('BADINH V11 WORLD YBN AND TEXTURES STAGING VERIFIED',flush=True)
