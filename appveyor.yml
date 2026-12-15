@@ -19,8 +19,21 @@ build_script:
       New-Item -ItemType Directory -Force $work | Out-Null
       $py=(Get-Command py.exe -ErrorAction SilentlyContinue)
       if (!$py) {throw 'Python launcher missing'}
-      & $py.Source -3 -m pip install --disable-pip-version-check cryptography
-      if ($LASTEXITCODE -ne 0) {throw 'Cryptography dependency installation failed'}
+      # Windows PowerShell can turn harmless native stderr warnings into terminating errors.
+      # Capture stdout/stderr separately and use the actual process exit code.
+      function Run-Setup([string]$exe,[string[]]$arguments,[string]$stage) {
+        $so=Join-Path $work ($stage+'-stdout.log')
+        $se=Join-Path $work ($stage+'-stderr.log')
+        $quoted=@($arguments | ForEach-Object { '"' + $_ + '"' })
+        $proc=Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $root -PassThru -NoNewWindow -RedirectStandardOutput $so -RedirectStandardError $se
+        $handle=$proc.Handle
+        $proc.WaitForExit()
+        if (Test-Path $so) {Get-Content $so | ForEach-Object {Write-Host $_}}
+        if (Test-Path $se) {Get-Content $se | ForEach-Object {Write-Host $_}}
+        if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {throw "$stage failed: exit $($proc.ExitCode)"}
+      }
+      Run-Setup $py.Source @('-3','-m','pip','install','--disable-pip-version-check','--no-warn-script-location','cryptography') 'pip-cryptography'
+      Run-Setup $py.Source @('-3','-c','from cryptography.hazmat.primitives.ciphers.aead import AESGCM; assert len(AESGCM.generate_key(bit_length=256)) == 32; print(''AESGCM import OK'')') 'crypto-smoke-test'
       $crypt=Join-Path $work 'crypt.py'
       @'
       from pathlib import Path
@@ -59,8 +72,8 @@ build_script:
         Expand-Archive $blzip -DestinationPath (Join-Path $tool 'blender') -Force
         $bl=(Get-ChildItem (Join-Path $tool 'blender') -Recurse -Filter blender.exe | Select-Object -First 1).FullName
         if (!$bl) {throw 'Blender not found'}
-        git clone --depth 1 --branch v2.9.1 https://github.com/Sollumz/Sollumz.git (Join-Path $tool 'addons/Sollumz')
-        if ($LASTEXITCODE -ne 0) {throw 'Sollumz clone failed'}
+        $git=(Get-Command git.exe).Source
+        Run-Setup $git @('clone','--quiet','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $tool 'addons/Sollumz')) 'git-sollumz'
         $env:BADINH_ADDONS=Join-Path $tool 'addons'
         $env:BLENDER_USER_SCRIPTS=$tool
         $env:CI='true'
