@@ -150,27 +150,64 @@ build_script:
           assert len(manifest)==7 and sum(len(r['textures']) for r in manifest)==28
           (store/'manifest.json').write_text(json.dumps(manifest,indent=2));print('EDX aliases staged: 7 files / 28 textures',flush=True)
       
+      # Work on serialized copies only; never mutate original resources.
+      def complete_chain(d, t):
+          p=t['offset_data']; n=t['capacity']
+          assert p+n<=len(d)
+          return bytes(d[p:p+n])
+      
+      def restore_one(d,s,od,t,candidates,used):
+          key=('width','height','stride')
+          matches=[x for x in candidates if x['offset'] not in used and x['name'].casefold()==t['name'].casefold() and x['tag']==MAP[t['tag'].encode()].decode() and all(x[k]==t[k] for k in key)]
+          assert len(matches)==1,(t['name'],'ambiguous texture identity',len(matches),[(x['name'],x['width'],x['height'],x['levels'],x['stride']) for x in candidates])
+          m=matches[0];p=m['offset_data'];raw=complete_chain(od,t);n=len(raw)
+          w,h=t['width'],t['height'];bs=8 if t['tag']=='EDX1' else 16
+          common=min(t['levels'],m['levels']);prefix=0
+          for i in range(common):
+              a,b=max(1,w>>i),max(1,h>>i)
+              if min(a,b)<4:break
+              prefix+=((a+3)//4)*((b+3)//4)*bs
+          assert prefix and prefix<=n and bytes(d[p:p+prefix])==raw[:prefix],(t['name'],'complete mip payload changed',prefix)
+          assert m['levels']<=t['levels'] and (m['levels']==t['levels'] or (min(w,h)>>(m['levels']-1))==4),(t['name'],'unexpected mip count',m['levels'],t['levels'])
+          starts={v-0x60000000+s for (v,) in struct.iter_unpack('<Q',memoryview(d)[:s-(s%8)]) if 0x60000000<=v<0x60000000+len(d)-s}
+          assert p in starts
+          assert not any(p<x<p+n for x in starts),(t['name'],'overlapping graphics allocation',p,n)
+          assert p+n<=len(d)
+          known=min(m['capacity'],n)
+          if known<n:
+              extension=bytes(d[p+known:p+n]);assert all(a==0 or a==b for a,b in zip(extension,raw[known:])),(t['name'],'unsafe mip extension')
+          assert all(not (p<x['offset_data']+x['capacity'] and x['offset_data']<p+n) for x in candidates if x['offset']!=m['offset']),(t['name'],'texture slot overlaps another texture')
+          d[p:p+n]=raw
+          d[m['offset']:m['offset']+4]=t['tag'].encode()
+          d[m['base']+0x5d]=t['levels']
+          used.add(m['offset'])
+          assert bytes(d[p:p+n])==raw
+          return m,p,n,raw
+
       def restore(root):
           store=root/'edx_originals';out=root/'native_visual_STAGING';manifest=json.loads((store/'manifest.json').read_text());reportpath=out/'native_report.json';report=json.loads(reportpath.read_text());results={r['file']:r for r in report['files']}
-          audit=[]
+          audit=[];pending=[]
           for r in manifest:
               path=out/r['file'];original=store/r['directory']/r['file'];assert sha(original.read_bytes())==r['original_sha256'];assert sha(path.read_bytes())==results[path.name]['sha256']
-              oh,od,os=read(original);h,d,s=read(path);before=bytes(d);candidates=textures(d,s,MAP.values());used=set()
+              oh,od,os=read(original);h,d,s=read(path);expected=bytearray(d);candidates=textures(d,s,MAP.values());used=set()
               for t in r['textures']:
-                  matches=[x for x in candidates if x['offset'] not in used and x['name'].casefold()==t['name'].casefold() and x['tag']==MAP[t['tag'].encode()].decode() and all(x[k]==t[k] for k in ('width','height','levels','stride','logical','sha256'))]
-                  assert len(matches)==1,(path.name,t['name'],'texture data not identical or ambiguous',len(matches))
-                  m=matches[0];used.add(m['offset']);d[m['offset']:m['offset']+4]=t['tag'].encode()
+                  m,p,n,raw=restore_one(d,s,od,t,candidates,used)
+                  expected[p:p+n]=raw
+                  expected[m['offset']:m['offset']+4]=t['tag'].encode()
+                  expected[m['base']+0x5d]=t['levels']
               restored=textures(d,s,MAP)
               def signature(t):return tuple(t[k] for k in ('name','tag','width','height','levels','stride','logical','sha256'))
               assert Counter(map(signature,restored))==Counter(map(signature,r['textures'])),path.name
-              expected=bytearray(before)
-              for x in restored:expected[x['offset']:x['offset']+4]=x['tag'].encode()
+              for t in r['textures']:
+                  matches=[x for x in restored if x['name']==t['name'] and x['tag']==t['tag'] and x['width']==t['width'] and x['height']==t['height']]
+                  assert len(matches)==1 and complete_chain(d,matches[0])==complete_chain(od,t),t['name']
               assert expected==d
-              final=pack(h,d);path.write_bytes(final);hh,dd,ss=read(path);assert hh==h and dd==d and ss==s
+              final=pack(h,d);assert final[:16]==h and zlib.decompress(final[16:],-15)==d;pending.append((path,final))
               results[path.name]['sha256']=sha(final);results[path.name]['mobile_edx_restored']=len(restored)
               audit.append(dict(file=path.name,textures=len(restored),payload_sha256_verified=True))
           report['mobile_texture_audit']=audit;report['mobile_texture_payloads_verified']=sum(x['textures'] for x in audit);assert report['mobile_texture_payloads_verified']==28
-          reportpath.write_text(json.dumps(report,indent=2));print('EDX tags restored and payload SHA256 verified: 28',flush=True)
+          for path,final in pending:path.write_bytes(final)
+          reportpath.write_text(json.dumps(report,indent=2));print('EDX tags and full block mip chains restored and verified: 28',flush=True)
       '@ | Set-Content (Join-Path $src 'edx_bridge.py') -Encoding UTF8
         @'
       import bpy, sys, os, runpy
@@ -182,7 +219,14 @@ build_script:
       import edx_bridge
       edx_bridge.prep(Path.cwd())
       runpy.run_path(str(Path("native_rebuild_visual_all.py").resolve()),run_name="__main__")
-      edx_bridge.restore(Path.cwd())
+      try:
+          edx_bridge.restore(Path.cwd())
+      except Exception:
+          # All native files have passed geometry checks. Preserve the pre-restoration output
+          # only inside encrypted diagnostics, so the next correction need not re-export.
+          import shutil
+          shutil.make_archive(str(Path.cwd().parent/'logs'/'native-before-texture-fix'),'zip',Path.cwd()/'native_visual_STAGING')
+          raise
       '@ | Set-Content (Join-Path $src 'launch.py') -Encoding UTF8
         $stdout=Join-Path $log 'native-stdout.log'
         $stderr=Join-Path $log 'native-stderr.log'
