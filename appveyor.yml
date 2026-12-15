@@ -1,8 +1,8 @@
-version: 'BaDinh-V11-Native-STAGING.{build}'
+version: 'BaDinh-V11-Seam-Resume.{build}'
 image: Visual Studio 2022
 branches:
   only:
-    - hanoi-badinh-v11-rebuild
+    - hanoi-badinh-v11-resume
 skip_tags: true
 test: off
 build_script:
@@ -88,22 +88,6 @@ build_script:
         $bl=(Get-ChildItem (Join-Path $tool 'blender') -Recurse -Filter blender.exe | Select-Object -First 1).FullName
         if (!$bl) {throw 'Blender not found'}
         $git=(Get-Command git.exe).Source
-        # Reuse the exact surveyed V08 source revision; never re-upload game assets.
-        Run-Setup $git @('fetch','--quiet','--depth','1','origin','hanoi-badinh-v08-site') 'fetch-v08'
-        if ((& $git rev-parse FETCH_HEAD).Trim() -ne 'a9c5c9ebfdeee41244b25fd2a5eab4a24666faa2') {throw 'V08 source revision changed'}
-        Run-Setup $git @('checkout','FETCH_HEAD','--','hanoi-badinh') 'checkout-v08-source'
-        $site=Join-Path $root 'hanoi-badinh'
-        $siteBuild=Join-Path $site 'build'
-        New-Item -ItemType Directory -Force $siteBuild | Out-Null
-        $skp=Join-Path $site 'input/LangBacHo.skp'
-        if ((Get-FileHash $skp -Algorithm SHA256).Hash -ne 'BC26C1B3B0529A01719006AC1CFA6525E59FE5BA443402F0474F03E8278365E3') {throw 'Original SKP checksum mismatch'}
-        foreach ($script in @('export_site.py','surface_v11.py')) {
-          Copy-Item (Join-Path $root ('hanoi-badinh-v11/'+$script)) (Join-Path $site $script)
-        }
-        $py=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
-        if (!$py) {throw 'Blender Python missing'}
-        Run-Setup $py @('-m','ensurepip','--upgrade') 'blender-ensurepip'
-        Run-Setup $py @('-m','pip','install','--disable-pip-version-check','openskp==1.8.0') 'blender-openskp'
         Run-Setup $git @('clone','--quiet','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $tool 'addons/Sollumz')) 'git-sollumz'
         $env:BADINH_ADDONS=Join-Path $tool 'addons'
         $env:BLENDER_USER_SCRIPTS=$tool
@@ -117,64 +101,50 @@ build_script:
       sys.path.insert(0,str(Path.cwd()))
       runpy.run_path(str(Path("export_seam.py").resolve()),run_name="__main__")
       '@ | Set-Content (Join-Path $src 'launch.py') -Encoding UTF8
-        function Run-Private([string]$exe,[string[]]$arguments,[string]$cwd,[string]$stage) {
-          $stdout=Join-Path $log ($stage+'-stdout.log')
-          $stderr=Join-Path $log ($stage+'-stderr.log')
-          $quoted=@($arguments | ForEach-Object { '"' + $_ + '"' })
-          $p=Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $cwd -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-          $handle=$p.Handle
-          $clock=[Diagnostics.Stopwatch]::StartNew()
-          while (!$p.WaitForExit(15000)) {
-            Write-Host ("{0} running: {1:N0}s" -f $stage,$clock.Elapsed.TotalSeconds)
-            if ($clock.Elapsed.TotalMinutes -gt 30) {$p.Kill();$p.WaitForExit();throw "$stage timed out"}
-          }
-          $p.WaitForExit()
-          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw "$stage failed; encrypted logs only"}
-          Write-Host "$stage verified process exit"
-        }
+        $stdout=Join-Path $log 'native-stdout.log'
+        $stderr=Join-Path $log 'native-stderr.log'
+        # Never print private native output to public logs; don't expose key to Blender.
         $savedKey=$env:BADINH_V09_KEY
         Remove-Item Env:BADINH_V09_KEY
         try {
-          Run-Private $py @((Join-Path $site 'convert_skp.py'),$skp,(Join-Path $siteBuild 'LangBac-import.glb')) $site 'skp-convert'
-          Run-Private $bl @('-b','--factory-startup','--python-exit-code','1','--python','audit_blender.py') $site 'blender-audit'
-          Run-Private $bl @('-b','--factory-startup','--python-exit-code','1','--python','build_layout_v04.py') $site 'layout-v04'
-          Run-Private $bl @('-b','--factory-startup','--python-exit-code','1','--python','export_site.py') $site 'site-v11'
-          $n=Get-Content (Join-Path $siteBuild 'v08_site_report.json') -Raw | ConvertFrom-Json
-          if (!$n.native_roundtrip -or !$n.world_placement_verified -or $n.standalone_collision_triangles -le 0 -or $n.entity_count -ne 61) {throw 'Site native validation failed'}
-          Run-Private $bl @('-b','--factory-startup','--python-exit-code','1','--python','launch.py') $src 'seam-v11'
-          $env:BADINH_SITE_OUT=Join-Path $siteBuild 'native_v11_site'
-          $env:BADINH_SEAM_OUT=Join-Path $src 'native_seam_V11'
-          $env:BADINH_COMBINED_OUT=Join-Path $work 'native_v11_combined'
-          Run-Private $bl @('-b','--factory-startup','--python-exit-code','1','--python',(Join-Path $root 'hanoi-badinh-v11/merge_native.py')) $src 'merge-v11'
+          $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','launch.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $handle=$p.Handle
+          $clock=[Diagnostics.Stopwatch]::StartNew()
+          while (!$p.WaitForExit(15000)) {
+            Write-Host ("Native rebuild running: {0:N0}s" -f $clock.Elapsed.TotalSeconds)
+            if ($clock.Elapsed.TotalMinutes -gt 30) {$p.Kill();$p.WaitForExit();throw 'Native rebuild timed out'}
+          }
+          $p.WaitForExit()
+          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw 'Native export failed; encrypted logs only'}
         } finally {
           $env:BADINH_V09_KEY=$savedKey
           Remove-Variable savedKey
         }
-        $out=$env:BADINH_COMBINED_OUT
+        $out=Join-Path $src 'native_seam_V11'
+        if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
+        if (@(Get-ChildItem $out -Filter '*.ydr' -File).Count -ne 48) {throw 'Expected 48 native retaining wall YDR'}
+        foreach ($n in @('bd9_seam_types.ytyp','bd9_seam_staging.ymap','bd11_seam_col.ybn')) {
+          if (!(Test-Path (Join-Path $out $n))) {throw "Missing $n"}
+        }
         $report=Get-Content (Join-Path $out 'native_report.json') -Raw | ConvertFrom-Json
-        if ($report.status -ne 'V11_NATIVE_STAGING' -or $report.installable -or $report.files.Count -ne 113 -or $report.drawables -ne 109 -or $report.standalone_ybn -ne 2) {throw 'V11 native verification gate failed'}
-        Write-Host 'V11 109 YDR + 2 standalone YBN + YMAP + YTYP verified'
+        if ($report.status -ne 'STAGING_ONLY' -or $report.installable -or $report.files.Count -ne 48 -or $report.source.wall_triangles -ne 18288 -or $report.standalone_collision_triangles -ne 18288) {throw 'Seam verification gate failed'}
         $plain=Join-Path $work 'native.zip'
         Compress-Archive -Path (Join-Path $out '*') -DestinationPath $plain -Force
-        $artifact=Join-Path $root 'DYZA16-BaDinh-V11-Native-STAGING.enc'
+        $artifact=Join-Path $root 'DYZA16-BaDinh-V11-Seam-Native-STAGING.enc'
         & $python $crypt encrypt $plain $artifact
         if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
         Push-AppveyorArtifact $artifact
       } finally {
         if (@(Get-ChildItem $log -File).Count -gt 0) {
           $partial=Join-Path $src 'native_seam_V11/partial_report.json'
-          if (Test-Path $partial) {Copy-Item $partial (Join-Path $log 'seam_partial_report.json')}
-          if ($siteBuild -and (Test-Path (Join-Path $siteBuild 'v08_site_report.json'))) {
-            Copy-Item (Join-Path $siteBuild 'v08_site_report.json') (Join-Path $log 'site_report.json')
-          }
-          if (!$out -or !(Test-Path (Join-Path $out 'native_report.json'))) {
-            if ($siteBuild -and (Test-Path (Join-Path $siteBuild 'native_v11_site'))) {
-              Compress-Archive -Path (Join-Path $siteBuild 'native_v11_site/*') -DestinationPath (Join-Path $log 'site_native_partial.zip') -Force
-            }
+          if (Test-Path $partial) {Copy-Item $partial (Join-Path $log 'partial_report.json')}
+          $partialDir=Join-Path $src 'native_seam_V11'
+          if ((Test-Path $partialDir) -and @(Get-ChildItem $partialDir -File).Count -gt 0 -and !(Test-Path (Join-Path $root 'DYZA16-BaDinh-V11-Seam-Native-STAGING.enc'))) {
+            Compress-Archive -Path (Join-Path $partialDir '*') -DestinationPath (Join-Path $log 'seam_native_partial.zip') -Force
           }
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
-          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V11-Diagnostics.enc'
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V11-Seam-Diagnostics.enc'
           & $python $crypt encrypt $diag $diagEnc
           if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
         }
