@@ -41,8 +41,8 @@ assert abs((hi-lo).x-41.2)<.02 and abs((hi-lo).z-21.6)<.02
 ground=bpy.data.collections['02_SQUARE_PAVEMENT']
 paving=bpy.data.materials['BD_paving']
 for i in range(10):
-    bpy.ops.mesh.primitive_cube_add(size=1,location=((i-4.5)*36.7,5,-.18))
-    o=bpy.context.object;o.name=f'RearFoundation_{i:02}';o.scale=(36.7,40,.30)
+    bpy.ops.mesh.primitive_cube_add(size=1,location=((i-4.5)*36.7,8,-.18))
+    o=bpy.context.object;o.name=f'RearFoundation_{i:02}';o.scale=(36.7,46,.30)
     bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
     for c in list(o.users_collection):c.objects.unlink(o)
     ground.objects.link(o);o.data.materials.append(paving)
@@ -81,7 +81,7 @@ def dds(name,mat):
         hh,ww=arr.shape[:2]
         if hh==ww==1:break
         arr=arr.reshape(max(1,hh//2),2 if hh>1 else 1,max(1,ww//2),2 if ww>1 else 1,4).mean(axis=(1,3))
-    hdr=[124,0x2100f,w and h,w,w*4,0,len(levels)]+[0]*11+[32,0x41,0,32,0xff0000,0xff00,0xff,0xff000000]+[0x401008,0,0,0,0]
+    hdr=[124,0x2100f,h,w,w*4,0,len(levels)]+[0]*11+[32,0x41,0,32,0xff0000,0xff00,0xff,0xff000000]+[0x401008,0,0,0,0]
     hdr[2]=h
     p=tex/(name+'.dds');p.write_bytes(b'DDS '+struct.pack('<31I',*hdr)+b''.join(levels))
     return p,{'source_image':image.name if image else None,'size':[w,h],'mips':len(levels)}
@@ -132,7 +132,12 @@ def join_copy(objects,origin,name,collision=False):
         bm=bmesh.new();bm.from_mesh(ob.data)
         bmesh.ops.remove_doubles(bm,verts=list(bm.verts),dist=.0001)
         bmesh.ops.triangulate(bm,faces=list(bm.faces))
-        bad=[f for f in bm.faces if f.calc_area()<1e-8]
+        bm.verts.index_update()
+        seen=set();bad=[]
+        for f in bm.faces:
+            k=tuple(sorted(v.index for v in f.verts))
+            if f.calc_area()<1e-8 or k in seen:bad.append(f)
+            else:seen.add(k)
         if bad:bmesh.ops.delete(bm,geom=bad,context='FACES')
         bm.to_mesh(ob.data);bm.free();ob.data.update()
     else:
@@ -193,7 +198,7 @@ assert try_load_asset(out/'bd5_types.ytyp') is not None
 low=Vector(tuple(min(v[k] for v in global_lo) for k in range(3)));high=Vector(tuple(max(v[k] for v in global_hi) for k in range(3)))
 pad=Vector((250,250,250))
 # Local map for offline native validation only. Never pack it into a DLC until site placement is measured.
-name='bd5_LOCAL_ONLY'
+name='bd5_local_only'
 save_asset(AssetMapData(name=name,content_flags=MapContentFlags.HAS_ENTITIES_HD,entities_extents=(low,high),streaming_extents=(low-pad,high+pad),entities=entities),targets,out,name)
 mp=out/(name+'.ymap');loaded=try_load_asset(mp)
 assert isinstance(loaded,AssetMapData) and len(loaded.entities)==len(entities)
