@@ -148,6 +148,18 @@ def join_copy(objects,origin,name,collision=False):
         else:ob.data.uv_layers.new(name='UVMap 0')
     return ob
 colmat=create_collision_material_from_index(1)
+def verify_collision(asset,expected,name,stage):
+    bound=asset.bounds
+    assert bound is not None,name+' '+stage+' missing bound'
+    children=bound.children
+    assert len(children)==1,name+' '+stage+' expected single BVH'
+    child=children[0]
+    nv=len(child.geometry_vertices)
+    np=len(child.geometry_primitives)
+    assert 0<nv<=32767,name+' '+stage+' invalid vertex count'
+    assert np==expected,name+' '+stage+' collision primitive count differs: '+str(np)+' vs '+str(expected)
+    print('COLLISION VERIFIED',stage,name,nv,np,flush=True)
+    return nv,np
 archetypes=[];entities=[];report={};global_lo=[];global_hi=[]
 for i,(name,objects) in enumerate(sorted(groups.items())):
     a,b=bounds(objects);origin=(a+b)/2;origin.z=0
@@ -164,13 +176,28 @@ for i,(name,objects) in enumerate(sorted(groups.items())):
     elif '_side_' in name:collision_objs=[o for o in objects if 'step_' in o.name]
     coltri=0
     if collision_objs:
-        c=join_copy(collision_objs,origin,name+'_collision',True);c.sollum_type=SollumType.BOUND_GEOMETRYBVH
-        comp=bpy.data.objects.new(name+'_bound',None);native_collection.objects.link(comp);comp.sollum_type=SollumType.BOUND_COMPOSITE;comp.parent=drawable;c.parent=comp
+        # Sollumz BVH is an EMPTY container, not a mesh.
+        # Its actual geometry must be a BOUND_POLY_TRIANGLE child.
+        c=join_copy(collision_objs,origin,name+'_collision_mesh',True)
+        c.sollum_type=SollumType.BOUND_POLY_TRIANGLE
+        comp=bpy.data.objects.new(name+'_bound',None)
+        native_collection.objects.link(comp)
+        comp.sollum_type=SollumType.BOUND_COMPOSITE
+        comp.parent=drawable
+        bvh=bpy.data.objects.new(name+'_bvh',None)
+        native_collection.objects.link(bvh)
+        bvh.sollum_type=SollumType.BOUND_GEOMETRYBVH
+        bvh.parent=comp
+        c.parent=bvh
         for k in ('map_weapon','map_dynamic','map_animal','map_cover','map_vehicle','test_camera','test_ai','test_script'):
-            setattr(c.composite_flags1,k,True)
+            setattr(bvh.composite_flags1,k,True)
         for k in ('ped','ragdoll','animal','object','vehicle_bvh','vehicle_not_bvh','vehicle_box','projectile','test_camera','test_ai','test_script'):
-            setattr(c.composite_flags2,k,True)
-        c.data.calc_loop_triangles();coltri=len(c.data.loop_triangles);assert coltri>0
+            setattr(bvh.composite_flags2,k,True)
+        c.data.calc_loop_triangles()
+        coltri=len(c.data.loop_triangles)
+        assert 0<len(c.data.vertices)<=32767 and coltri>0,name+' invalid source collision'
+        assert bvh.type=='EMPTY' and c.type=='MESH' and c.parent==bvh and bvh.parent==comp
+        print('COLLISION SOURCE',name,len(c.data.vertices),coltri,flush=True)
     bpy.context.view_layer.update()
     ob.data.calc_loop_triangles()
     coords=[v.co for v in ob.data.vertices]
@@ -178,20 +205,21 @@ for i,(name,objects) in enumerate(sorted(groups.items())):
     center=(aa+bb)/2;radius=max((v-center).length for v in coords)
     lod=240.0 if name=='bd5_mausoleum' else 130.0
     drawable.drawable_properties.lod_dist_high=lod
+    native_col_vertices=0;native_col_primitives=0
     ctx=ExportContext(name,settings)
     with export_context_scope(ctx):
         bundle=export_ydr(drawable);assert bundle.is_valid(),name
-        if coltri:assert bundle.main_asset.bounds is not None,name+' missing embedded collision'
+        if coltri:verify_collision(bundle.main_asset,coltri,name,'pre-save')
         bundle.save(out,targets)
     f=out/(name+'.ydr');assert f.read_bytes()[:4]==b'RSC7'
     loaded=try_load_asset(f);assert loaded is not None,name
-    if coltri:assert loaded.bounds is not None,name+' collision did not roundtrip'
+    if coltri:native_col_vertices,native_col_primitives=verify_collision(loaded,coltri,name,'roundtrip')
     archetypes.append(Archetype(name=name,type=ArchetypeType.BASE,flags=32,special_attribute=0,lod_dist=lod,hd_texture_dist=65.0,texture_dictionary='',clip_dictionary='',drawable_dictionary='',physics_dictionary='',asset_name=name,asset_type=ArchetypeAssetType.DRAWABLE,bb_min=aa,bb_max=bb,bs_center=center,bs_radius=radius,extensions=[]))
     flags=EntityFlags.IS_STATIC
     if not coltri:flags|=EntityFlags.DISABLE_EMBEDDED_COLLISIONS
     entities.append(Entity(archetype_name=name,position=origin,rotation=Quaternion((1,0,0,0)),scale_xy=1.,scale_z=1.,flags=flags,guid=16050000+i,parent_index=-1,lod_dist=lod,child_lod_dist=0.,lod_level=EntityLodLevel.ORPHANHD,priority_level=EntityPriorityLevel.REQUIRED,num_children=0,ambient_occlusion_multiplier=255,artificial_ambient_occlusion=255,tint_value=0,extensions=[]))
     global_lo.append(origin+aa);global_hi.append(origin+bb)
-    report[name]={'source_objects':len(objects),'triangles':len(ob.data.loop_triangles),'collision_triangles':coltri,'origin':list(origin),'bounds':[list(aa),list(bb)],'bytes':f.stat().st_size}
+    report[name]={'source_objects':len(objects),'triangles':len(ob.data.loop_triangles),'collision_triangles':coltri,'native_collision_vertices':native_col_vertices,'native_collision_primitives':native_col_primitives,'origin':list(origin),'bounds':[list(aa),list(bb)],'bytes':f.stat().st_size}
     print('NATIVE',name,report[name],flush=True)
 save_asset(AssetMapTypes(name='bd5_types',archetypes=archetypes),targets,out,'bd5_types')
 assert try_load_asset(out/'bd5_types.ytyp') is not None
@@ -208,6 +236,6 @@ for f in out.glob('*'):
     if f.suffix in ('.ydr','.ytyp','.ymap'):
         data=f.read_bytes();assert data[:4]==b'RSC7'
         d=zlib.decompressobj(-15);d.decompress(data[16:]);d.flush();assert d.eof and not d.unused_data,f
-info={'native_roundtrip':True,'world_placement_verified':False,'installable_dlc':False,'game_tested':False,'facade_direction':'-Y verified against door mesh','calibration_xy':xy,'calibration_z':zz,'calibrated_building_bounds_m':[list(lo),list(hi)],'calibrated_dimensions_m':list(hi-lo),'site_bounds_local_m':[list(low),list(high)],'models':report,'textures':texture_report,'entity_count':len(entities),'collision_models':sum(r['collision_triangles']>0 for r in report.values()),'collision_mode':'embedded YDR, no duplicate YBN','limitations':['Envelope calibrated only, depth and exterior details not surveyed.','Local YMAP must not be installed; world placement not selected.','Opaque default shaders; glass and lighting not final.','No separate simplified LOD meshes yet.','Collision is derived from source geometry and not runtime tested.']}
+info={'native_roundtrip':True,'collision_hierarchy':'COMPOSITE > EMPTY BVH > POLY_TRIANGLE mesh','world_placement_verified':False,'installable_dlc':False,'game_tested':False,'facade_direction':'-Y verified against door mesh','calibration_xy':xy,'calibration_z':zz,'calibrated_building_bounds_m':[list(lo),list(hi)],'calibrated_dimensions_m':list(hi-lo),'site_bounds_local_m':[list(low),list(high)],'models':report,'textures':texture_report,'entity_count':len(entities),'collision_models':sum(r['collision_triangles']>0 for r in report.values()),'collision_mode':'embedded YDR, no duplicate YBN','limitations':['Envelope calibrated only, depth and exterior details not surveyed.','Local YMAP must not be installed; world placement not selected.','Opaque default shaders; glass and lighting not final.','No separate simplified LOD meshes yet.','Collision is derived from source geometry and not runtime tested.']}
 (build/'v05_native_report.json').write_text(json.dumps(info,indent=2),encoding='utf-8')
-print('BADINH V05 NATIVE STAGING VERIFIED',flush=True)
+print('BADINH V051 NATIVE STAGING VERIFIED',flush=True)
