@@ -17,8 +17,15 @@ build_script:
       if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c7ddca6ac7bd705f2c6a1eae4f32c47c9608f8aceee78337147ee14fc8615bb5') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
       New-Item -ItemType Directory -Force $work | Out-Null
-      $py=(Get-Command py.exe -ErrorAction SilentlyContinue)
-      if (!$py) {throw 'Python launcher missing'}
+      # Use the real interpreter, not the py.exe launcher.
+      $python='C:\Python314-x64\python.exe'
+      if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+        $cmd=Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (!$cmd) {throw 'Python interpreter missing'}
+        $python=$cmd.Source
+      }
+      if (!(Test-Path -LiteralPath $python -PathType Leaf)) {throw 'Invalid Python interpreter path'}
+      Write-Host "Python interpreter: $python"
       # Windows PowerShell can turn harmless native stderr warnings into terminating errors.
       # Capture stdout/stderr separately and use the actual process exit code.
       function Run-Setup([string]$exe,[string[]]$arguments,[string]$stage) {
@@ -32,8 +39,10 @@ build_script:
         if (Test-Path $se) {Get-Content $se | ForEach-Object {Write-Host $_}}
         if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {throw "$stage failed: exit $($proc.ExitCode)"}
       }
-      Run-Setup $py.Source @('-3','-m','pip','install','--disable-pip-version-check','--no-warn-script-location','cryptography') 'pip-cryptography'
-      Run-Setup $py.Source @('-3','-c','from cryptography.hazmat.primitives.ciphers.aead import AESGCM; assert len(AESGCM.generate_key(bit_length=256)) == 32; print(''AESGCM import OK'')') 'crypto-smoke-test'
+      Run-Setup $python @('--version') 'python-version'
+      Run-Setup $python @('-m','pip','--version') 'pip-version'
+      Run-Setup $python @('-m','pip','install','--disable-pip-version-check','--no-warn-script-location','cryptography') 'pip-cryptography'
+      Run-Setup $python @('-c','from cryptography.hazmat.primitives.ciphers.aead import AESGCM; k=AESGCM.generate_key(bit_length=256); a=AESGCM(k); n=bytes(12); assert a.decrypt(n,a.encrypt(n,b''test'',None),None)==b''test''; print(''AESGCM roundtrip OK'')') 'crypto-smoke-test'
       $crypt=Join-Path $work 'crypt.py'
       @'
       from pathlib import Path
@@ -60,8 +69,9 @@ build_script:
       $log=Join-Path $work 'logs'
       New-Item -ItemType Directory -Force $log | Out-Null
       try {
-        & $py.Source -3 $crypt decrypt $enc $input
+        & $python $crypt decrypt $enc $input
         if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
+        Write-Host 'Input authentication and SHA256 verified'
         Expand-Archive -LiteralPath $input -DestinationPath $src -Force
         if (!(Test-Path (Join-Path $src 'native_rebuild.py'))) {throw 'Input script absent'}
         Remove-Item $input -Force
@@ -110,7 +120,7 @@ build_script:
         $plain=Join-Path $work 'native.zip'
         Compress-Archive -Path (Join-Path $out '*') -DestinationPath $plain -Force
         $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Native-STAGING.enc'
-        & $py.Source -3 $crypt encrypt $plain $artifact
+        & $python $crypt encrypt $plain $artifact
         if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
         Push-AppveyorArtifact $artifact
       } finally {
@@ -118,7 +128,7 @@ build_script:
           $diag=Join-Path $work 'diag.zip'
           Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
           $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Diagnostics.enc'
-          & $py.Source -3 $crypt encrypt $diag $diagEnc
+          & $python $crypt encrypt $diag $diagEnc
           if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
         }
         Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
