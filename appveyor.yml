@@ -1,4 +1,4 @@
-version: 'BaDinh-V12-IsolatedStages.{build}'
+version: 'BaDinh-V12-IsolatedStages-R2.{build}'
 image: Visual Studio 2022
 branches:
   only:
@@ -12,7 +12,7 @@ build_script:
       $root=(Get-Location).Path
       if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
       $enc=Join-Path $root 'DYZA16-BaDinh-V12-VisualFlag-Plants-Build-Input.enc'
-      if (!(Test-Path $enc)) {Write-Host 'V12 PLANTS INPUT MISSING: no native build performed'; return}
+      if (!(Test-Path $enc)) {throw 'V12 PLANTS INPUT MISSING: no native build performed'}
       if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
       if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fee9f5ae71f50c99366ae400966ed302d940553f6ae2e00257054fef26a6e93e') {throw 'Encrypted input checksum mismatch'}
       $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
@@ -136,8 +136,8 @@ build_script:
             $clock=[Diagnostics.Stopwatch]::StartNew()
             try {
               while (!$p.WaitForExit(10000)) {
-                $tail=@(Get-Content $se -Tail 30 -ErrorAction SilentlyContinue)
-                if (($tail -join ' ') -match 'EXCEPTION_ACCESS_VIOLATION|Fatal Python error|EXCEPTION_ILLEGAL_INSTRUCTION') {
+                $tail=@(Get-Content $se -Tail 30 -ErrorAction SilentlyContinue)+@(Get-Content $so -Tail 30 -ErrorAction SilentlyContinue)
+                if ((Test-Path $crash) -or (($tail -join ' ') -match 'EXCEPTION_ACCESS_VIOLATION|Fatal Python error|EXCEPTION_ILLEGAL_INSTRUCTION')) {
                   throw "$label native crash detected; encrypted diagnostics"
                 }
                 $progress=@(Get-Content $so -ErrorAction SilentlyContinue | Where-Object {$_ -match '^(GROUND|STOCK LOD|STOCK YBN|ARCHITECTURE|CUSTOM PLANT|STAGE) VERIFIED'})
