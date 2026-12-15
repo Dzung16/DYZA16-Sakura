@@ -1,84 +1,112 @@
-version: 'BaDinh-V0.8-Site-STAGING.{build}'
+version: 'BaDinh-V09-Encrypted-STAGING.{build}'
 image: Visual Studio 2022
 branches:
   only:
-    - hanoi-badinh-v08-site
+    - hanoi-badinh-v09-encrypted
+skip_tags: true
 test: off
 build_script:
   - ps: |
       $ErrorActionPreference='Stop'
       $ProgressPreference='SilentlyContinue'
       $root=(Get-Location).Path
-      $src=Join-Path $root 'hanoi-badinh'
-      $build=Join-Path $src 'build'
-      $work=Join-Path $env:TEMP 'dyza-badinh-tools'
-      New-Item -ItemType Directory -Force $build,$work | Out-Null
-      function Run-Native([string]$exe,[string[]]$arguments,[string]$cwd,[string]$stage) {
-        $stdout=Join-Path $build "$stage-stdout.log"
-        $stderr=Join-Path $build "$stage-stderr.log"
-        $p=Start-Process -FilePath $exe -ArgumentList ($arguments | ForEach-Object { '"' + $_ + '"' }) -WorkingDirectory $cwd -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-        $handle=$p.Handle
-        $clock=[Diagnostics.Stopwatch]::StartNew()
-        while (!$p.WaitForExit(15000)) {
-          Write-Host ("{0} running: {1:N0}s" -f $stage,$clock.Elapsed.TotalSeconds)
-          if ($clock.Elapsed.TotalMinutes -gt 30) { $p.Kill();$p.WaitForExit();throw "$stage timed out" }
+      if ($env:APPVEYOR_PULL_REQUEST_NUMBER) {Write-Host 'PR builds skipped'; return}
+      $enc=Join-Path $root 'DYZA16-BaDinh-V09-Encrypted-Input.bin'
+      if (!(Test-Path $enc)) {Write-Host 'Waiting for encrypted input; no export performed'; return}
+      if (!$env:BADINH_V09_KEY) {throw 'Set secure BADINH_V09_KEY in AppVeyor project settings'}
+      if ((Get-FileHash $enc -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c7ddca6ac7bd705f2c6a1eae4f32c47c9608f8aceee78337147ee14fc8615bb5') {throw 'Encrypted input checksum mismatch'}
+      $work=Join-Path $env:TEMP ('bd9-'+[guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Force $work | Out-Null
+      $py=(Get-Command py.exe -ErrorAction SilentlyContinue)
+      if (!$py) {throw 'Python launcher missing'}
+      & $py.Source -3 -m pip install --disable-pip-version-check cryptography
+      if ($LASTEXITCODE -ne 0) {throw 'Cryptography dependency installation failed'}
+      $crypt=Join-Path $work 'crypt.py'
+      @'
+      from pathlib import Path
+      import base64, hashlib, os, sys
+      from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+      mode, src, dst = sys.argv[1:]
+      key = base64.b64decode(os.environ['BADINH_V09_KEY'], validate=True)
+      assert len(key) == 32
+      aad = b'DYZA16-BADINH-V09-CI-v1'
+      data = Path(src).read_bytes()
+      if mode == 'decrypt':
+          result = AESGCM(key).decrypt(data[:12], data[12:], aad)
+          assert hashlib.sha256(result).hexdigest() == '975f88b0fb56055436b58f57721f2772bc23aaec0cdd90198a2bd6d8ff2d2af1'
+      elif mode == 'encrypt':
+          nonce = os.urandom(12)
+          result = nonce + AESGCM(key).encrypt(nonce, data, aad)
+          assert AESGCM(key).decrypt(result[:12],result[12:],aad)==data
+      else:
+          raise ValueError('Invalid mode')
+      Path(dst).write_bytes(result)
+      '@ | Set-Content $crypt -Encoding UTF8
+      $input=Join-Path $work 'input.zip'
+      $src=Join-Path $work 'source'
+      $log=Join-Path $work 'logs'
+      New-Item -ItemType Directory -Force $log | Out-Null
+      try {
+        & $py.Source -3 $crypt decrypt $enc $input
+        if ($LASTEXITCODE -ne 0) {throw 'Input authentication failed'}
+        Expand-Archive -LiteralPath $input -DestinationPath $src -Force
+        if (!(Test-Path (Join-Path $src 'native_rebuild.py'))) {throw 'Input script absent'}
+        Remove-Item $input -Force
+        $tool=Join-Path $work 'tools'
+        New-Item -ItemType Directory -Force $tool,(Join-Path $tool 'addons') | Out-Null
+        $blzip=Join-Path $tool 'blender.zip'
+        Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
+        Expand-Archive $blzip -DestinationPath (Join-Path $tool 'blender') -Force
+        $bl=(Get-ChildItem (Join-Path $tool 'blender') -Recurse -Filter blender.exe | Select-Object -First 1).FullName
+        if (!$bl) {throw 'Blender not found'}
+        git clone --depth 1 --branch v2.9.1 https://github.com/Sollumz/Sollumz.git (Join-Path $tool 'addons/Sollumz')
+        if ($LASTEXITCODE -ne 0) {throw 'Sollumz clone failed'}
+        $env:BADINH_ADDONS=Join-Path $tool 'addons'
+        $env:BLENDER_USER_SCRIPTS=$tool
+        $env:CI='true'
+        @'
+      import bpy, sys, os, runpy
+      from pathlib import Path
+      sys.path.insert(0,os.environ["BADINH_ADDONS"])
+      bpy.ops.preferences.addon_enable(module="Sollumz")
+      assert hasattr(bpy.types.Object,"sollum_type")
+      runpy.run_path(str(Path("native_rebuild.py").resolve()),run_name="__main__")
+      '@ | Set-Content (Join-Path $src 'launch.py') -Encoding UTF8
+        $stdout=Join-Path $log 'native-stdout.log'
+        $stderr=Join-Path $log 'native-stderr.log'
+        # Never print private native output to public logs; don't expose key to Blender.
+        $savedKey=$env:BADINH_V09_KEY
+        Remove-Item Env:BADINH_V09_KEY
+        try {
+          $p=Start-Process -FilePath $bl -ArgumentList @('-b','--factory-startup','--python-exit-code','1','--python','launch.py') -WorkingDirectory $src -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $handle=$p.Handle
+          $clock=[Diagnostics.Stopwatch]::StartNew()
+          while (!$p.WaitForExit(15000)) {
+            Write-Host ("Native rebuild running: {0:N0}s" -f $clock.Elapsed.TotalSeconds)
+            if ($clock.Elapsed.TotalMinutes -gt 30) {$p.Kill();$p.WaitForExit();throw 'Native rebuild timed out'}
+          }
+          $p.WaitForExit()
+          if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) {throw 'Native export failed; encrypted logs only'}
+        } finally {
+          $env:BADINH_V09_KEY=$savedKey
+          Remove-Variable savedKey
         }
-        $p.WaitForExit()
-        Get-Content $stdout
-        Get-Content $stderr
-        if ($null -eq $p.ExitCode -or $p.ExitCode -ne 0) { throw "$stage failed: exit $($p.ExitCode)" }
+        $out=Join-Path $src 'native_ybn_STAGING'
+        if (!(Test-Path (Join-Path $out 'native_report.json'))) {throw 'Missing native report'}
+        if (@(Get-ChildItem $out -Filter '*.ybn' -File).Count -eq 0) {throw 'No native YBN'}
+        $plain=Join-Path $work 'native.zip'
+        Compress-Archive -Path (Join-Path $out '*') -DestinationPath $plain -Force
+        $artifact=Join-Path $root 'DYZA16-BaDinh-V09-Native-STAGING.enc'
+        & $py.Source -3 $crypt encrypt $plain $artifact
+        if ($LASTEXITCODE -ne 0) {throw 'Artifact encryption failed'}
+        Push-AppveyorArtifact $artifact
+      } finally {
+        if (@(Get-ChildItem $log -File).Count -gt 0) {
+          $diag=Join-Path $work 'diag.zip'
+          Compress-Archive -Path (Join-Path $log '*') -DestinationPath $diag -Force
+          $diagEnc=Join-Path $root 'DYZA16-BaDinh-V09-Diagnostics.enc'
+          & $py.Source -3 $crypt encrypt $diag $diagEnc
+          if ($LASTEXITCODE -eq 0) {Push-AppveyorArtifact $diagEnc}
+        }
+        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
       }
-      $source=Join-Path $src 'input/LangBacHo.skp'
-      $mode='actual'
-      if (!(Test-Path $source)) {throw 'Upload original LangBacHo.skp into hanoi-badinh/input before building'}
-      $expected='BC26C1B3B0529A01719006AC1CFA6525E59FE5BA443402F0474F03E8278365E3'
-      if ((Get-FileHash $source -Algorithm SHA256).Hash -ne $expected) {throw 'Actual source SHA256 differs from supplied SKP'}
-      $mode | Set-Content (Join-Path $build 'input-mode.txt') -Encoding ASCII
-      Write-Host "INPUT MODE: $mode"
-      $blzip=Join-Path $work 'blender.zip'
-      Invoke-WebRequest 'https://download.blender.org/release/Blender4.5/blender-4.5.3-windows-x64.zip' -OutFile $blzip
-      Expand-Archive $blzip -DestinationPath $work -Force
-      $bl=(Get-ChildItem $work -Recurse -Filter blender.exe | Select-Object -First 1).FullName
-      if (!$bl) {throw 'Blender not found'}
-      $py=(Get-ChildItem (Split-Path $bl) -Recurse -Filter python.exe | Select-Object -First 1).FullName
-      if (!$py) {throw 'Blender Python not found'}
-      Run-Native $py @('-m','ensurepip','--upgrade') $src 'ensurepip'
-      Run-Native $py @('-m','pip','install','--disable-pip-version-check','openskp==1.8.0') $src 'openskp-install'
-      Run-Native $py @((Join-Path $src 'convert_skp.py'),$source,(Join-Path $build 'LangBac-import.glb')) $src 'skp-convert'
-      $report=Get-Content (Join-Path $build 'skp_report.json') -Raw | ConvertFrom-Json
-      if ($report.meshes -le 0) {throw 'Empty GLB'}
-      $addons=Join-Path $work 'addons'
-      New-Item -ItemType Directory -Force $addons | Out-Null
-      $git=(Get-Command git.exe).Source
-      Run-Native $git @('clone','--depth','1','--branch','v2.9.1','https://github.com/Sollumz/Sollumz.git',(Join-Path $addons 'Sollumz')) $src 'git-sollumz'
-      $env:BADINH_ADDONS=$addons
-      $env:BLENDER_USER_SCRIPTS=$work
-      $env:CI='true'
-      Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','audit_blender.py') $src 'blender-audit'
-      $a=Get-Content (Join-Path $build 'blender_report.json') -Raw | ConvertFrom-Json
-      if (!$a.sollumz_registered -or $a.object_count -le 0) {throw 'Blender audit failed'}
-      $name='DYZA16-BaDinh-SKP-Import-Audit.zip'
-      Compress-Archive -Path (Join-Path $build 'LangBac-import.glb'),(Join-Path $build 'LangBac-Imported.blend'),(Join-Path $build 'skp_report.json'),(Join-Path $build 'blender_report.json'),(Join-Path $build 'input-mode.txt') -DestinationPath (Join-Path $build $name) -Force
-      Push-AppveyorArtifact (Join-Path $build $name)
-      Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','build_layout_v04.py') $src 'badinh-layout-v04'
-      $c=Get-Content (Join-Path $build 'v04_report.json') -Raw | ConvertFrom-Json
-      if ($c.grass_count -ne 210 -or $c.source_unit_correction -ne 0.001 -or $c.preview_mode -ne 'cpu_svg_geometry_untextured' -or $c.gpu_render_performed) {throw 'Concept validation failed'}
-      if ($c.collision_source_objects -le 0 -or $c.lawn_gap_m -ne 1.4) {throw 'Layout geometry audit failed'}
-      Write-Host ("Facade confidence: " + $c.front_axis_confidence + "; calibrated envelope match: " + $c.envelope_match)
-      $files=@((Join-Path $build 'BaDinh-V04-Layout.blend'),(Join-Path $build 'BaDinh-V04-Preview.svg'),(Join-Path $build 'v04_report.json'))
-      Compress-Archive -Path $files -DestinationPath (Join-Path $build 'DYZA16-BaDinh-V04-Layout.zip') -Force
-      Push-AppveyorArtifact (Join-Path $build 'DYZA16-BaDinh-V04-Layout.zip')
-      Run-Native $bl @('-b','--factory-startup','--python-exit-code','1','--python','export_native_v05.py') $src 'native-v05'
-      $n=Get-Content (Join-Path $build 'v08_site_report.json') -Raw | ConvertFrom-Json
-      if (!$n.native_roundtrip -or !$n.world_placement_verified -or $n.original_collision_cleared -or $n.collision_models -le 0 -or $n.entity_count -le 0 -or $n.installable_dlc) {throw 'Native staging verification failed'}
-      foreach ($model in $n.models.PSObject.Properties) {
-        $m=$model.Value
-        if ($m.collision_triangles -gt 0 -and ($m.native_collision_vertices -le 0 -or $m.native_collision_primitives -ne $m.collision_triangles)) {throw "Collision roundtrip mismatch: $($model.Name)"}
-      }
-      $files=@((Join-Path $build 'native_v08_site'),(Join-Path $build 'v08_site_report.json'),(Join-Path $build 'BaDinh-V05-Calibrated.blend'))
-      Compress-Archive -Path $files -DestinationPath (Join-Path $build 'DYZA16-BaDinh-V08-Site-STAGING.zip') -Force
-      Push-AppveyorArtifact (Join-Path $build 'DYZA16-BaDinh-V08-Site-STAGING.zip')
-on_failure:
-  - ps: |
-      $p=Join-Path $env:APPVEYOR_BUILD_FOLDER 'hanoi-badinh/build'
-      if (Test-Path $p) {Get-ChildItem $p -File | Where-Object {$_.Extension -in @('.log','.json','.txt')} | ForEach-Object {Push-AppveyorArtifact $_.FullName}}
